@@ -24,7 +24,7 @@ use crate::{
             codec, compat,
             runtime::CursorToolRuntime,
             stream::ToolCallStream,
-            tool_call_result::{ToolCompletion, ToolResultReceiver},
+            tool_call_result::{project_todo_completion, ToolCompletion, ToolResultReceiver},
             ToolBatchState, ToolDispatcher,
         },
     },
@@ -116,7 +116,9 @@ impl ConversationOutput {
             if !self.superseded.is_cancelled() {
                 self.abort_execs().await;
                 let (category, summary) = match error {
-                    Error::Provider(_) | Error::Http(_) => ("provider", error.to_string()),
+                    Error::Provider(_) | Error::Resource { .. } | Error::Http(_) => {
+                        ("provider", error.to_string())
+                    }
                     Error::Store(_) | Error::Database(_) | Error::Migration(_) => {
                         ("store", error.to_string())
                     }
@@ -144,6 +146,7 @@ impl ConversationOutput {
     }
 
     async fn run_inner(&mut self) -> Result<RunFinish> {
+        let mut todo_state = self.checkpoint.base_todo_state().await?;
         if self.context.compacting {
             self.handle.emit(&events::summary_started())?;
         }
@@ -547,11 +550,12 @@ impl ConversationOutput {
                                     ))
                                 })?;
                             if !interrupted {
-                                let completion = completions.remove(call_id).ok_or_else(|| {
+                                let mut completion = completions.remove(call_id).ok_or_else(|| {
                                     Error::Protocol(format!(
                                         "core committed a tool result without typed Cursor state: {call_id}"
                                     ))
                                 })?;
+                                project_todo_completion(call, &mut completion, &mut todo_state);
                                 self.handle
                                     .emit(&codec::tool_completed(call, &completion))?;
                                 presentation.tool_completed(&completion);
@@ -1000,6 +1004,7 @@ fn cursor_error(failure: RunFailure) -> Error {
     match failure {
         RunFailure::Protocol(message) => Error::Protocol(message),
         RunFailure::Provider(message) => Error::Provider(message),
+        RunFailure::Resource { message, retryable } => Error::Resource { message, retryable },
         RunFailure::Store(message) => Error::Store(message),
         RunFailure::Client(message) => Error::Protocol(message),
     }
@@ -1045,14 +1050,14 @@ pub(crate) fn finish_failed(handle: &TransportHandle, error: &Error) -> Result<(
         details: Vec::new(),
     };
     let stream_error = match error {
-        Error::Provider(_) | Error::Http(_) => {
+        Error::Provider(_) | Error::Resource { .. } | Error::Http(_) => {
             let detail = ai::ErrorDetails {
                 error: ai::error_details::Error::ProviderError as i32,
                 details: Some(ai::CustomErrorDetails {
                     title: "Provider Error".into(),
                     detail: error.to_string(),
                     allow_command_links_potentially_unsafe_please_only_use_for_handwritten_trusted_markdown: Some(true),
-                    is_retryable: Some(true),
+                    is_retryable: Some(!matches!(error, Error::Resource { retryable: false, .. })),
                     show_request_id: Some(true),
                     should_show_immediate_error: Some(false),
                 }),

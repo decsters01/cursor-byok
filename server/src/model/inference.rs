@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ModelSpec, ProjectedContent, ProjectedMessage, ToolDefinition};
 
-const PROVIDER_TOOL_CALL_ID_MAX_CHARS: usize = 64;
+const PROVIDER_TOOL_CALL_ID_MAX_CHARS: usize = 256;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PromptSpec {
