@@ -74,7 +74,7 @@ fn render(template: &str, values: &BTreeMap<&str, String>) -> Result<String> {
         cursor = token.end();
     }
     output.push_str(&template[cursor..]);
-    Ok(output.trim().to_string())
+    Ok(output.replace("\r\n", "\n").trim().to_string())
 }
 
 fn append_dynamic_tools(
