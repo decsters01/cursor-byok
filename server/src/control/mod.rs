@@ -169,10 +169,6 @@ pub fn api_router(service: ControlService) -> Router {
             get(plugins::export_resources),
         )
         .route(
-            "/__byok-api__/api/plugins/{plugin_id}/resources/{resource_type}/selection",
-            put(plugins::set_resource_selection),
-        )
-        .route(
             "/__byok-api__/api/plugins/{plugin_id}/resources/{resource_type}/{resource_id}",
             axum::routing::delete(plugins::delete_resource),
         )
@@ -201,10 +197,6 @@ pub fn api_router(service: ControlService) -> Router {
             get(settings::get_ports).put(settings::update_ports),
         )
         .route(
-            "/__byok-api__/api/settings/external-api",
-            get(settings::get_external_api).put(settings::update_external_api),
-        )
-        .route(
             "/__byok-api__/api/settings/storage/statistics",
             get(settings::get_storage).delete(settings::clear_storage),
         )
@@ -223,6 +215,10 @@ pub fn api_router(service: ControlService) -> Router {
         .route(
             "/__byok-api__/api/settings/commit",
             get(settings::get_commit).put(settings::update_commit),
+        )
+        .route(
+            "/__byok-api__/api/settings/external-api",
+            get(settings::get_external_api).put(settings::update_external_api),
         )
         .route(
             "/__byok-api__/api/settings/pricing",

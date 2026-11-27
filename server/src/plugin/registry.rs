@@ -19,10 +19,7 @@ use super::{
     },
     oauth_callback::{self, CallbackHandle, CallbackOutcome, CallbackRequest},
     runtime::PluginRuntime,
-    state::{
-        now_ms, PluginStateStore, ResourceDraft, ResourcePatch, ResourceRecord, ResourceSelection,
-        StoredModel,
-    },
+    state::{now_ms, PluginStateStore, ResourceDraft, ResourcePatch, ResourceRecord, StoredModel},
     wire,
     worker::{PluginWorker, WorkerStreamItem},
 };
@@ -37,14 +34,6 @@ use crate::{
 const OAUTH_SLOW_DOWN_STEP_MS: i64 = 5_000;
 const MAX_IMPORT_DRAFTS: usize = 256;
 
-/// Preserve resource failure semantics through the outer run retry policy.
-fn account_failure(message: &str, replacement_ready: bool, emitted: bool) -> Error {
-    Error::Resource {
-        message: message.to_owned(),
-        retryable: replacement_ready && !emitted,
-    }
-}
-
 #[derive(Clone)]
 pub struct PluginRegistry {
     inner: Arc<RegistryInner>,
@@ -58,6 +47,8 @@ struct RegistryInner {
     entries: RwLock<Option<Vec<PluginEntry>>>,
     workers: Mutex<HashMap<String, Arc<PluginWorker>>>,
     oauth_sessions: Mutex<HashMap<String, OAuthSession>>,
+    preparation_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    pending_preparations: Mutex<HashMap<String, (ResourceRecord, serde_json::Value)>>,
 }
 
 struct OAuthSession {
@@ -155,6 +146,8 @@ impl PluginRegistry {
                 entries: RwLock::new(None),
                 workers: Mutex::new(HashMap::new()),
                 oauth_sessions: Mutex::new(HashMap::new()),
+                preparation_locks: Mutex::new(HashMap::new()),
+                pending_preparations: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -265,70 +258,65 @@ impl PluginRegistry {
                 .into_iter()
                 .find(|model| model.id == upstream_id)
                 .ok_or_else(|| Error::RunNotFound(format!("plugin model {model_id}")))?;
-            let resource = match &provider.resource_type {
+            let mut resource = match &provider.resource_type {
                 Some(resource_type) => {
-                    let (record, selection) = registry.select_resource(&plugin_id, resource_type, true).await?;
-                    Some((resource_type.clone(), record, selection))
+                    let record = registry.select_resource(&plugin_id, resource_type).await?;
+                    Some((resource_type.clone(), registry.prepare_resource(&entry, &executable, resource_type, record, None).await?))
                 }
                 None => None,
             };
-            if cancellation.is_cancelled() { Err(Error::Cancelled)?; }
             let request = wire::llm_request(&invocation)?;
-            let params = serde_json::json!({
-                "providerId": provider_id,
-                "model": stored.snapshot(),
-                "resource": resource.as_ref().map(|(resource_type, record, _)| record.snapshot(resource_type)),
-                "request": request,
-            });
             let worker = registry.worker(&entry, &executable).await;
-            let mut items = worker.invoke_streaming("provider.invoke", params, cancellation.clone(), Some(recorder)).await?;
             yield ModelEvent::Start { model_call_id: invocation.call_id.clone() };
-            let mut emitted = false;
-            while let Some(item) = items.recv().await {
-                match item {
-                    WorkerStreamItem::Event(event) => {
-                        emitted = true;
-                        yield wire::model_event(&event)?;
-                    }
-                    WorkerStreamItem::Result(result) => {
-                        let value = result?;
-                        if cancellation.is_cancelled() { Err(Error::Cancelled)?; }
-                        let status = value.get("status").and_then(serde_json::Value::as_str).unwrap_or_default();
-                        let patch = value.get("patch")
-                            .filter(|patch| !patch.is_null())
-                            .map(|patch| serde_json::from_value::<ResourcePatch>(patch.clone()))
-                            .transpose()?;
-                        let message = value.get("message")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("plugin provider call failed");
-                        if status == "resource-error" {
-                            let can_switch = match (patch, resource.as_ref()) {
-                                (Some(patch), Some((resource_type, record, selection))) => {
-                                    if matches!(patch.state.as_ref(), Some(super::state::ResourceStateInput::Cooling { .. } | super::state::ResourceStateInput::Invalid { .. })) {
-                                        registry.inner.state.fail_resource(&plugin_id, resource_type, record, selection, patch).await?
-                                    } else {
-                                        registry.inner.state.apply_patch_if_current(&plugin_id, resource_type, record, patch).await?;
-                                        false
+            for attempt in 0..2 {
+                if cancellation.is_cancelled() { Err(Error::Cancelled)?; }
+                let params = serde_json::json!({
+                    "providerId": provider_id,
+                    "model": stored.snapshot(),
+                    "resource": resource.as_ref().map(|(kind, record)| record.snapshot(kind)),
+                    "request": request,
+                });
+                let mut items = worker.invoke_streaming("provider.invoke", params, cancellation.clone(), Some(recorder.clone())).await?;
+                let mut emitted = false;
+                let mut retry = false;
+                while let Some(item) = items.recv().await {
+                    match item {
+                        WorkerStreamItem::Event(event) => {
+                            emitted = true;
+                            yield wire::model_event(&event)?;
+                        }
+                        WorkerStreamItem::Result(result) => {
+                            let value = result?;
+                            let status = value.get("status").and_then(serde_json::Value::as_str).unwrap_or_default();
+                            if should_retry_auth(status, attempt, emitted) {
+                                if let Some((kind, record)) = resource.as_ref() {
+                                    if find_resource(&entry, kind)?.can_prepare {
+                                        let prepared = registry.prepare_resource(&entry, &executable, kind, record.clone(), Some(record.clone())).await?;
+                                        resource = Some((kind.clone(), prepared));
+                                        retry = true;
+                                        break;
                                     }
                                 }
-                                _ => false,
-                            };
-                            Err(account_failure(message, can_switch, emitted))?;
-                        } else {
-                            if let (Some(patch), Some((resource_type, record, _))) = (patch, resource.as_ref()) {
-                                registry.inner.state
-                                    .apply_patch_if_current(&plugin_id, resource_type, record, patch).await?;
+                            }
+                            let patch = value.get("patch").filter(|patch| !patch.is_null())
+                                .map(|patch| serde_json::from_value::<ResourcePatch>(patch.clone())).transpose()?;
+                            if let (Some(patch), Some((kind, record))) = (patch, resource.as_ref()) {
+                                registry.inner.state.apply_patch_if_current(&plugin_id, kind, record, patch).await?;
                             }
                             match status {
                                 "completed" => return,
-                                "request-error" => Err(Error::Provider(message.to_owned()))?,
+                                "auth-error" | "resource-error" | "request-error" => {
+                                    let message = value.get("message").and_then(serde_json::Value::as_str).unwrap_or("plugin provider call failed");
+                                    Err(Error::Provider(message.to_owned()))?;
+                                }
                                 status => Err(Error::Protocol(format!("unknown plugin provider result: {status}")))?,
                             }
                         }
                     }
                 }
+                if !retry { Err(Error::Provider(format!("plugin '{plugin_id}' worker stopped mid-stream")))?; }
             }
-            Err(Error::Provider(format!("plugin '{plugin_id}' worker stopped mid-stream")))?;
+            Err(Error::Provider("plugin authentication retry exhausted".into()))?;
         })
     }
 
@@ -826,27 +814,6 @@ impl PluginRegistry {
         }))
     }
 
-    pub async fn set_resource_selection(
-        &self,
-        plugin_id: &str,
-        resource_type: &str,
-        active_resource_id: Option<String>,
-        automatic_switching: bool,
-    ) -> Result<ResourceSelection> {
-        let executable = self.executable()?;
-        let entry = self.find_entry(&executable, plugin_id).await?;
-        find_resource(&entry, resource_type)?;
-        self.inner
-            .state
-            .set_selection(
-                plugin_id,
-                resource_type,
-                active_resource_id,
-                automatic_switching,
-            )
-            .await
-    }
-
     pub async fn refresh_resource(
         &self,
         plugin_id: &str,
@@ -861,6 +828,15 @@ impl PluginRegistry {
                 "plugin '{plugin_id}' resource '{resource_type}' does not support refresh"
             )));
         }
+        let record = self
+            .find_record(plugin_id, resource_type, resource_id)
+            .await?;
+        self.prepare_resource(&entry, &executable, resource_type, record, None)
+            .await?;
+        let lock = self
+            .preparation_lock(plugin_id, resource_type, resource_id)
+            .await;
+        let _guard = lock.lock().await;
         let record = self
             .find_record(plugin_id, resource_type, resource_id)
             .await?;
@@ -880,8 +856,8 @@ impl PluginRegistry {
         self.inner
             .state
             .apply_patch_if_current(plugin_id, resource_type, &record, patch)
-            .await?;
-        Ok(())
+            .await
+            .map(|_| ())
     }
 
     pub async fn resource_action(
@@ -1062,12 +1038,6 @@ impl PluginRegistry {
                 actions: definition.actions.clone(),
                 can_refresh: definition.can_refresh,
                 can_remove: definition.can_remove,
-                selection: self
-                    .inner
-                    .state
-                    .selection(plugin_id, &definition.resource_type)
-                    .await
-                    .unwrap_or_default(),
                 resources: views,
             });
         }
@@ -1197,17 +1167,16 @@ impl PluginRegistry {
             )));
         }
         let plugin_id = &entry.manifest.id;
-        let selected = match &provider.resource_type {
-            Some(resource_type) => Some((
-                resource_type,
-                self.select_resource(plugin_id, resource_type, false)
-                    .await?,
-            )),
+        let resource = match &provider.resource_type {
+            Some(resource_type) => {
+                let record = self.select_resource(plugin_id, resource_type).await?;
+                let record = self
+                    .prepare_resource(entry, executable, resource_type, record, None)
+                    .await?;
+                Some(record.snapshot(resource_type))
+            }
             None => None,
         };
-        let resource = selected
-            .as_ref()
-            .map(|(resource_type, (record, _))| record.snapshot(resource_type));
         let value = self
             .worker(entry, executable)
             .await
@@ -1234,49 +1203,32 @@ impl PluginRegistry {
                 provider.id
             )));
         }
-        if let Some((resource_type, (_, selection))) = &selected {
-            if !self
-                .inner
-                .state
-                .replace_models_if_selected(
-                    plugin_id,
-                    resource_type,
-                    selection,
-                    &provider.id,
-                    &models,
-                )
-                .await?
-            {
-                return Err(Error::Config(
-                    "active account changed during model sync; sync again".into(),
-                ));
-            }
-        } else {
-            self.inner
-                .state
-                .replace_models(plugin_id, &provider.id, &models)
-                .await?;
-        }
+        self.inner
+            .state
+            .replace_models(plugin_id, &provider.id, &models)
+            .await?;
         Ok(models.len())
     }
 
-    /// The host owns a persisted selection shared by every model in the account pool.
+    /// 第一版选择策略:按创建顺序取首个可用资源;冷却到期视为可用。
     async fn select_resource(
         &self,
         plugin_id: &str,
         resource_type: &str,
-        require_ready: bool,
-    ) -> Result<(ResourceRecord, ResourceSelection)> {
-        self.inner
-            .state
-            .select_resource(plugin_id, resource_type, require_ready)
-            .await
-            .map_err(|error| match error {
-                Error::Provider(message) | Error::Config(message) => {
-                    account_failure(&message, false, false)
-                }
-                error => error,
-            })
+    ) -> Result<ResourceRecord> {
+        let records = self.inner.state.resources(plugin_id, resource_type).await?;
+        if records.is_empty() {
+            return Err(Error::Provider(format!(
+                "plugin '{plugin_id}' has no '{resource_type}' resource; add one first"
+            )));
+        }
+        let now = now_ms();
+        records
+            .iter()
+            .find(|record| record.state.is_ready(now))
+            .or_else(|| records.first())
+            .cloned()
+            .ok_or_else(|| Error::Provider("no plugin resource is available".into()))
     }
 
     async fn find_record(
@@ -1322,8 +1274,42 @@ impl PluginRegistry {
         if let Some(entries) = self.inner.entries.read().await.as_ref() {
             return entries.clone();
         }
+        let mut cache = self.inner.entries.write().await;
+        if let Some(entries) = cache.as_ref() {
+            return entries.clone();
+        }
         let loaded = self.inner.catalog.entries(executable).await;
-        *self.inner.entries.write().await = Some(loaded.clone());
+        *cache = Some(loaded.clone());
+        drop(cache);
+        for entry in &loaded {
+            for resource in entry
+                .definition
+                .resources
+                .iter()
+                .filter(|resource| resource.can_prepare)
+            {
+                let registry = self.clone();
+                let entry = entry.clone();
+                let executable = executable.to_path_buf();
+                let kind = resource.resource_type.clone();
+                tokio::spawn(async move {
+                    let records = registry
+                        .inner
+                        .state
+                        .resources(&entry.manifest.id, &kind)
+                        .await
+                        .unwrap_or_default();
+                    for record in records {
+                        if let Err(error) = registry
+                            .prepare_resource(&entry, &executable, &kind, record, None)
+                            .await
+                        {
+                            tracing::warn!(plugin = %entry.manifest.id, %error, "startup credential preparation failed");
+                        }
+                    }
+                });
+            }
+        }
         loaded
     }
 
@@ -1333,6 +1319,110 @@ impl PluginRegistry {
             .into_iter()
             .find(|entry| entry.manifest.id == plugin_id)
             .ok_or_else(|| Error::RunNotFound(format!("plugin {plugin_id}")))
+    }
+
+    async fn preparation_lock(&self, plugin: &str, kind: &str, id: &str) -> Arc<Mutex<()>> {
+        self.inner
+            .preparation_locks
+            .lock()
+            .await
+            .entry(format!("{plugin}/{kind}/{id}"))
+            .or_default()
+            .clone()
+    }
+
+    /// Once a refresh is issued, commit rotated credentials even if the model request is cancelled.
+    async fn prepare_resource(
+        &self,
+        entry: &PluginEntry,
+        executable: &Path,
+        kind: &str,
+        record: ResourceRecord,
+        rejected: Option<ResourceRecord>,
+    ) -> Result<ResourceRecord> {
+        if !find_resource(entry, kind)?.can_prepare {
+            return Ok(record);
+        }
+        let registry = self.clone();
+        let entry = entry.clone();
+        let executable = executable.to_path_buf();
+        let kind = kind.to_owned();
+        tokio::spawn(async move {
+            let plugin = &entry.manifest.id;
+            let key = format!("{plugin}/{kind}/{}", record.id);
+            let lock = registry.preparation_lock(plugin, &kind, &record.id).await;
+            let _guard = lock.lock().await;
+            // Retry failed persistence before ever exchanging another refresh token.
+            let pending = registry
+                .inner
+                .pending_preparations
+                .lock()
+                .await
+                .get(&key)
+                .cloned();
+            if let Some((snapshot, value)) = pending {
+                registry
+                    .inner
+                    .state
+                    .apply_patch_if_current(
+                        plugin,
+                        &kind,
+                        &snapshot,
+                        serde_json::from_value(value)?,
+                    )
+                    .await?;
+                registry
+                    .inner
+                    .pending_preparations
+                    .lock()
+                    .await
+                    .remove(&key);
+            }
+            let current = registry.find_record(plugin, &kind, &record.id).await?;
+            let value = registry
+                .worker(&entry, &executable)
+                .await
+                .invoke(
+                    "resource.prepare",
+                    serde_json::json!({"resourceType": kind, "resource": current.snapshot(&kind),
+                    "rejectedResource": rejected.as_ref().map(|item| item.snapshot(&kind))}),
+                    CancellationToken::new(),
+                )
+                .await?;
+            let had_patch = !value.is_null();
+            if had_patch {
+                registry
+                    .inner
+                    .pending_preparations
+                    .lock()
+                    .await
+                    .insert(key.clone(), (current.clone(), value.clone()));
+                registry
+                    .inner
+                    .state
+                    .apply_patch_if_current(plugin, &kind, &current, serde_json::from_value(value)?)
+                    .await?;
+                registry
+                    .inner
+                    .pending_preparations
+                    .lock()
+                    .await
+                    .remove(&key);
+            }
+            let prepared = registry.find_record(plugin, &kind, &record.id).await?;
+            if had_patch && !prepared.state.is_ready(now_ms()) {
+                let message = match &prepared.state {
+                    super::state::ResourceState::Invalid { message }
+                    | super::state::ResourceState::Cooling { message, .. } => message.clone(),
+                    _ => None,
+                }
+                .unwrap_or_else(|| "plugin account is not ready".into());
+                return Err(Error::Provider(message));
+            }
+            Ok(prepared)
+        })
+        .await
+        .map_err(|error| Error::Provider(format!("credential preparation task failed: {error}")))?
     }
 
     async fn worker(&self, entry: &PluginEntry, executable: &Path) -> Arc<PluginWorker> {
@@ -1428,28 +1518,6 @@ fn find_provider<'a>(entry: &'a PluginEntry, provider_id: &str) -> Result<&'a Pr
         })
 }
 
-#[cfg(test)]
-mod selection_tests {
-    use super::*;
-
-    #[test]
-    fn only_pre_output_failures_with_a_replacement_can_retry() {
-        for (replacement, emitted, expected) in [
-            (false, false, false),
-            (true, false, true),
-            (false, true, false),
-            (true, true, false),
-        ] {
-            let Error::Resource { retryable, .. } =
-                account_failure("quota exhausted", replacement, emitted)
-            else {
-                panic!("resource failures must retain their retry disposition");
-            };
-            assert_eq!(retryable, expected);
-        }
-    }
-}
-
 fn find_resource<'a>(
     entry: &'a PluginEntry,
     resource_type: &str,
@@ -1465,4 +1533,213 @@ fn find_resource<'a>(
                 entry.manifest.id
             ))
         })
+}
+
+fn should_retry_auth(status: &str, attempt: usize, emitted: bool) -> bool {
+    status == "auth-error" && attempt == 0 && !emitted
+}
+
+#[cfg(test)]
+mod auth_retry_tests {
+    use super::*;
+    #[test]
+    fn authentication_retries_once_and_never_after_output() {
+        assert!(should_retry_auth("auth-error", 0, false));
+        assert!(!should_retry_auth("auth-error", 1, false));
+        assert!(!should_retry_auth("auth-error", 0, true));
+        assert!(!should_retry_auth("request-error", 0, false));
+    }
+
+    async fn fixture() -> (
+        tempfile::TempDir,
+        PluginRegistry,
+        PluginEntry,
+        std::path::PathBuf,
+        ResourceRecord,
+    ) {
+        let executable = std::path::PathBuf::from(
+            std::env::var_os("DENO_TEST_EXECUTABLE").expect("set DENO_TEST_EXECUTABLE"),
+        );
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("installed/test");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("plugin.json"), r#"{"apiVersion":1,"id":"dev.refresh","name":"Refresh test","version":"0.1.0","minAppVersion":"0.1.0","entry":"main.ts","icon":"icon.svg","permissions":{"network":[]}}"#).unwrap();
+        std::fs::write(
+            directory.join("icon.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        )
+        .unwrap();
+        std::fs::write(directory.join("main.ts"), r#"
+            import { defineProviderPlugin } from "cursor-byok:plugin";
+            let exchanges = 0;
+            export default defineProviderPlugin({
+              providers: [{id:"fake",displayName:"fake",providerType:"test",resourceType:"account",invoke:async()=>({status:"completed"})}],
+              resources: [{type:"account",displayName:"account",present:()=>({displayName:"test"}),
+                prepare: async (resource) => {
+                  if (resource.privateData.token.startsWith("fresh-")) return null;
+                  const generation = ++exchanges;
+                  await new Promise(resolve => setTimeout(resolve, 150));
+                  return {privateData:{token:`fresh-${generation}`,refreshToken:`rotated-${generation}`},state:{status:"ready"}};
+                }
+              }]
+            });
+        "#).unwrap();
+        let store = Store::connect(&format!(
+            "sqlite://{}",
+            root.path().join("test.db").display()
+        ))
+        .await
+        .unwrap();
+        let state =
+            PluginStateStore::new(PluginDataStore::for_test(root.path().join("data")).unwrap());
+        state
+            .upsert_resources(
+                "dev.refresh",
+                "account",
+                vec![ResourceDraft {
+                    key: "one".into(),
+                    private_data: serde_json::json!({"token":"expired"}),
+                    state: None,
+                }],
+            )
+            .await
+            .unwrap();
+        let record = state
+            .resources("dev.refresh", "account")
+            .await
+            .unwrap()
+            .remove(0);
+        let catalog = PluginCatalog::for_test(root.path().to_owned());
+        let entry = catalog
+            .entries(&executable)
+            .await
+            .pop()
+            .expect("test plugin loads");
+        let registry = PluginRegistry {
+            inner: Arc::new(RegistryInner {
+                store,
+                state,
+                catalog,
+                runtime: PluginRuntime::for_test(),
+                entries: Default::default(),
+                workers: Default::default(),
+                oauth_sessions: Default::default(),
+                preparation_locks: Default::default(),
+                pending_preparations: Default::default(),
+            }),
+        };
+        (root, registry, entry, executable, record)
+    }
+
+    async fn stop_workers(registry: &PluginRegistry) {
+        for worker in registry.inner.workers.lock().await.values() {
+            worker.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DENO_TEST_EXECUTABLE"]
+    async fn concurrent_requests_refresh_once_and_observe_committed_tokens() {
+        let (_root, registry, entry, executable, record) = fixture().await;
+        let mut tasks = Vec::new();
+        for _ in 0..16 {
+            let (registry, entry, executable, record) = (
+                registry.clone(),
+                entry.clone(),
+                executable.clone(),
+                record.clone(),
+            );
+            tasks.push(tokio::spawn(async move {
+                registry
+                    .prepare_resource(&entry, &executable, "account", record, None)
+                    .await
+                    .unwrap()
+            }));
+        }
+        for task in tasks {
+            assert_eq!(
+                task.await.unwrap().private_data["refreshToken"],
+                "rotated-1"
+            );
+        }
+        let stored = registry
+            .inner
+            .state
+            .resources("dev.refresh", "account")
+            .await
+            .unwrap();
+        assert_eq!(stored[0].private_data["refreshToken"], "rotated-1");
+        stop_workers(&registry).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DENO_TEST_EXECUTABLE"]
+    async fn cancelled_model_request_still_commits_rotated_credentials() {
+        let (_root, registry, entry, executable, record) = fixture().await;
+        let key = format!("dev.refresh/account/{}", record.id);
+        let copy = registry.clone();
+        let task = tokio::spawn(async move {
+            copy.prepare_resource(&entry, &executable, "account", record, None)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if registry
+                    .inner
+                    .preparation_locks
+                    .lock()
+                    .await
+                    .contains_key(&key)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        task.abort();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let stored = registry
+                    .inner
+                    .state
+                    .resources("dev.refresh", "account")
+                    .await
+                    .unwrap();
+                if stored[0].private_data["refreshToken"] == "rotated-1" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        stop_workers(&registry).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires DENO_TEST_EXECUTABLE"]
+    async fn failed_disk_write_retries_saved_rotation_without_reusing_old_token() {
+        let (root, registry, entry, executable, record) = fixture().await;
+        let path = root.path().join("data/dev.refresh/resources-account.json");
+        let original = std::fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&path, readonly).unwrap();
+        let result = registry
+            .prepare_resource(&entry, &executable, "account", record.clone(), None)
+            .await;
+        std::fs::set_permissions(&path, original).unwrap();
+        assert!(result.is_err());
+        assert_eq!(registry.inner.pending_preparations.lock().await.len(), 1);
+        let prepared = registry
+            .prepare_resource(&entry, &executable, "account", record, None)
+            .await
+            .unwrap();
+        assert_eq!(prepared.private_data["refreshToken"], "rotated-1");
+        assert!(registry.inner.pending_preparations.lock().await.is_empty());
+        stop_workers(&registry).await;
+    }
 }
