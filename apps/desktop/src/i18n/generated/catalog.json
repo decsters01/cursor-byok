@@ -160,7 +160,7 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 183,
+          "line": 184,
           "column": 82
         },
         {
@@ -401,7 +401,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 100,
+          "line": 101,
           "column": 38
         }
       ]
@@ -430,7 +430,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 279,
+          "line": 281,
           "column": 26
         }
       ]
@@ -822,7 +822,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 283,
+          "line": 285,
           "column": 131
         }
       ]
@@ -848,17 +848,17 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 70,
+          "line": 71,
           "column": 42
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 188,
+          "line": 189,
           "column": 22
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 215,
+          "line": 216,
           "column": 58
         }
       ]
@@ -957,7 +957,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 256,
+          "line": 258,
           "column": 43
         }
       ]
@@ -981,7 +981,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 125,
+          "line": 126,
           "column": 15
         }
       ]
@@ -1005,7 +1005,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 306,
+          "line": 308,
           "column": 24
         }
       ]
@@ -1181,12 +1181,12 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 179,
+          "line": 180,
           "column": 81
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 298,
+          "line": 300,
           "column": 22
         },
         {
@@ -1304,7 +1304,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 149,
+          "line": 150,
           "column": 15
         }
       ]
@@ -1454,7 +1454,7 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 241,
+          "line": 243,
           "column": 27
         }
       ]
@@ -1539,7 +1539,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 308,
+          "line": 310,
           "column": 42
         }
       ]
@@ -1604,7 +1604,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 290,
+          "line": 292,
           "column": 14
         }
       ]
@@ -1633,7 +1633,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 241,
+          "line": 243,
           "column": 39
         }
       ]
@@ -1700,12 +1700,12 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 248,
+          "line": 250,
           "column": 22
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 254,
+          "line": 256,
           "column": 26
         }
       ]
@@ -1792,7 +1792,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 156,
+          "line": 157,
           "column": 66
         }
       ]
@@ -1804,7 +1804,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 274,
+          "line": 276,
           "column": 52
         }
       ]
@@ -2022,6 +2022,18 @@
         }
       ]
     },
+    "497457e451595092": {
+      "source": "路径与应用内部管理接口一致，例如 /models、/plugins、/settings 和 /harness/cursor。关闭时，这个地址拒绝访问。应用窗口仍使用内部管理接口。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 105,
+          "column": 39
+        }
+      ]
+    },
     "497c85690c4cc0fc": {
       "source": "暂无数据",
       "kind": "text",
@@ -2128,6 +2140,23 @@
           "file": "features/models/CursorModelEditor.tsx",
           "line": 154,
           "column": 145
+        }
+      ]
+    },
+    "4b91c0c165d58c4f": {
+      "source": "需要授权",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 77,
+          "column": 20
+        },
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 80,
+          "column": 24
         }
       ]
     },
@@ -2266,7 +2295,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 177,
+          "line": 178,
           "column": 26
         }
       ]
@@ -2401,7 +2430,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 234,
+          "line": 236,
           "column": 78
         }
       ]
@@ -2459,7 +2488,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 238,
+          "line": 240,
           "column": 21
         }
       ]
@@ -2562,6 +2591,11 @@
       "kind": "text",
       "placeholders": [],
       "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 92,
+          "column": 27
+        },
         {
           "file": "features/settings/ExternalApiSettingsCard.tsx",
           "line": 52,
@@ -2729,6 +2763,18 @@
         }
       ]
     },
+    "63a5650ba840b1ee": {
+      "source": "关闭时，能访问本机端口的程序可以直接调用。开启后，请求必须使用所选方式携带密钥。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 78,
+          "column": 19
+        }
+      ]
+    },
     "63c73c4730f4473e": {
       "source": "应用",
       "kind": "text",
@@ -2784,7 +2830,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 542,
+          "line": 541,
           "column": 43
         }
       ]
@@ -2875,6 +2921,18 @@
         }
       ]
     },
+    "66312fc1e8b0f06b": {
+      "source": "应用控制",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 63,
+          "column": 29
+        }
+      ]
+    },
     "66f7ceff962da68c": {
       "source": "用于首页价值估算的 Token 单价，单位：美元 / 百万 Token。",
       "kind": "text",
@@ -2884,6 +2942,18 @@
           "file": "features/settings/PricingSettingsCard.tsx",
           "line": 102,
           "column": 17
+        }
+      ]
+    },
+    "67b1c1bd8ac59f1b": {
+      "source": "可生成新密钥，也可粘贴已有密钥。保存后生效。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 92,
+          "column": 46
         }
       ]
     },
@@ -2911,7 +2981,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 100,
+          "line": 101,
           "column": 55
         }
       ]
@@ -3054,6 +3124,23 @@
         }
       ]
     },
+    "6ead8df8aff3909f": {
+      "source": "授权方式",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 84,
+          "column": 27
+        },
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 85,
+          "column": 30
+        }
+      ]
+    },
     "7005693f4f050bce": {
       "source": "缓存读写 {cost}",
       "kind": "template",
@@ -3104,7 +3191,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 167,
+          "line": 168,
           "column": 16
         }
       ]
@@ -3128,7 +3215,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 266,
+          "line": 268,
           "column": 26
         }
       ]
@@ -3152,7 +3239,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 537,
+          "line": 536,
           "column": 43
         }
       ]
@@ -3176,7 +3263,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 299,
+          "line": 301,
           "column": 23
         }
       ]
@@ -3243,7 +3330,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 143,
+          "line": 144,
           "column": 83
         }
       ]
@@ -3330,7 +3417,7 @@
       "refs": [
         {
           "file": "shared/api.ts",
-          "line": 465,
+          "line": 470,
           "column": 21
         }
       ]
@@ -3618,7 +3705,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 237,
+          "line": 239,
           "column": 22
         }
       ]
@@ -3757,7 +3844,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 159,
+          "line": 160,
           "column": 7
         }
       ]
@@ -3932,6 +4019,18 @@
         }
       ]
     },
+    "9be39247a64a5a1d": {
+      "source": "调用时设置请求头 Authorization: Bearer，值为上方密钥。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 60,
+          "column": 7
+        }
+      ]
+    },
     "9c41b3a9e12ac994": {
       "source": "思考强度",
       "kind": "text",
@@ -4064,7 +4163,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 245,
+          "line": 247,
           "column": 26
         }
       ]
@@ -4100,7 +4199,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 63,
+          "line": 64,
           "column": 34
         }
       ]
@@ -4188,6 +4287,11 @@
           "column": 193
         },
         {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 64,
+          "column": 27
+        },
+        {
           "file": "features/settings/CommitSettingsCard.tsx",
           "line": 169,
           "column": 36
@@ -4214,7 +4318,7 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 180,
+          "line": 181,
           "column": 133
         },
         {
@@ -4650,6 +4754,11 @@
       "placeholders": [],
       "refs": [
         {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 102,
+          "column": 18
+        },
+        {
           "file": "features/settings/ExternalApiSettingsCard.tsx",
           "line": 57,
           "column": 18
@@ -4779,7 +4888,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 156,
+          "line": 157,
           "column": 45
         }
       ]
@@ -4805,7 +4914,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 282,
+          "line": 284,
           "column": 22
         }
       ]
@@ -4963,7 +5072,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 283,
+          "line": 285,
           "column": 31
         }
       ]
@@ -4975,7 +5084,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 274,
+          "line": 276,
           "column": 40
         }
       ]
@@ -5099,6 +5208,18 @@
           "file": "features/calls/CallDetails.tsx",
           "line": 58,
           "column": 51
+        }
+      ]
+    },
+    "c3c3f5d9fe42c1e5": {
+      "source": "允许本机代理配置应用、接入模型，并调用桌面端使用的管理接口。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 70,
+          "column": 19
         }
       ]
     },
@@ -5321,12 +5442,12 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 165,
+          "line": 166,
           "column": 22
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 171,
+          "line": 172,
           "column": 20
         }
       ]
@@ -5338,7 +5459,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 202,
+          "line": 203,
           "column": 21
         }
       ]
@@ -5386,7 +5507,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 158,
+          "line": 159,
           "column": 7
         }
       ]
@@ -5562,6 +5683,18 @@
         }
       ]
     },
+    "d7bf9279da4e5925": {
+      "source": "调用时设置请求头 X-Api-Key，值为上方密钥。",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 61,
+          "column": 7
+        }
+      ]
+    },
     "d7e266bdc8064193": {
       "source": "分组名称",
       "kind": "text",
@@ -5633,6 +5766,35 @@
           "file": "features/home/overview/OverviewTimeRangeFilter.tsx",
           "line": 34,
           "column": 29
+        }
+      ]
+    },
+    "dac6ae295cbec503": {
+      "source": "开启应用控制 API",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 69,
+          "column": 20
+        },
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 72,
+          "column": 24
+        }
+      ]
+    },
+    "dae31933490472c3": {
+      "source": "应用控制 API 设置已保存",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 37,
+          "column": 15
         }
       ]
     },
@@ -5766,7 +5928,7 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 318,
+          "line": 320,
           "column": 30
         },
         {
@@ -6006,6 +6168,18 @@
         }
       ]
     },
+    "e53e5b856be1010d": {
+      "source": "生成密钥",
+      "kind": "text",
+      "placeholders": [],
+      "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 96,
+          "column": 85
+        }
+      ]
+    },
     "e59ae97924d62f01": {
       "source": "第一页",
       "kind": "text",
@@ -6030,7 +6204,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 76,
+          "line": 77,
           "column": 17
         }
       ]
@@ -6124,7 +6298,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 162,
+          "line": 163,
           "column": 26
         }
       ]
@@ -6239,7 +6413,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 221,
+          "line": 222,
           "column": 16
         }
       ]
@@ -6400,7 +6574,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 249,
+          "line": 251,
           "column": 21
         }
       ]
@@ -6486,7 +6660,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 189,
+          "line": 190,
           "column": 21
         }
       ]
@@ -6708,7 +6882,7 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 309,
+          "line": 311,
           "column": 38
         }
       ]
@@ -6718,6 +6892,11 @@
       "kind": "text",
       "placeholders": [],
       "refs": [
+        {
+          "file": "features/settings/AppApiSettingsCard.tsx",
+          "line": 64,
+          "column": 15
+        },
         {
           "file": "features/settings/CommitSettingsCard.tsx",
           "line": 169,
@@ -6740,7 +6919,7 @@
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 180,
+          "line": 181,
           "column": 121
         },
         {
@@ -6769,17 +6948,17 @@
       "refs": [
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 71,
+          "line": 72,
           "column": 46
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 201,
+          "line": 202,
           "column": 22
         },
         {
           "file": "features/settings/SettingsPage.tsx",
-          "line": 216,
+          "line": 217,
           "column": 58
         }
       ]
