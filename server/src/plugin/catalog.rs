@@ -37,9 +37,11 @@ pub(crate) struct PluginEntry {
 impl PluginCatalog {
     #[cfg(test)]
     pub(super) fn for_test(root: PathBuf) -> Self {
+        let installed = root.join("installed");
         Self {
             definition_loader: PluginDefinitionLoader::for_test(&root.join("sdk")).unwrap(),
-            roots: vec![root.join("installed")],
+            roots: vec![installed.clone()],
+            installed,
             app_version: "0.1.7".into(),
         }
     }
