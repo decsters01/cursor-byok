@@ -132,7 +132,13 @@ impl WebCache {
                 let path = directory.join(format!("{id}.json"));
                 // Atomic publication prevents partial records from being recovered after restart.
                 let temporary = directory.join(format!("{id}.tmp"));
-                fs::write(&temporary, serde_json::to_vec(&record)?)?;
+                {
+                    use std::io::Write;
+                    let mut file = fs::File::create(&temporary)?;
+                    let bytes = serde_json::to_vec(&record)?;
+                    file.write_all(&bytes)?;
+                    file.sync_all()?;
+                }
                 if let Err(error) = fs::rename(&temporary, &path) {
                     let _ = fs::remove_file(temporary);
                     return Err(error.into());

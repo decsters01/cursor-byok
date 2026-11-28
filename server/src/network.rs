@@ -149,6 +149,25 @@ fn custom_proxy(settings: &ProxySettingsSecret) -> Result<reqwest::Proxy> {
     Ok(proxy)
 }
 
+/// True for hosts that must never be tunneled through the outbound custom proxy
+/// or intercepted by the local Cursor MITM (aligned with upstream #193 loopback bypass).
+pub fn is_loopback_host(host: &str) -> bool {
+    let stripped = host.trim_end_matches('.');
+    let bare = if stripped.starts_with('[') && stripped.ends_with(']') {
+        &stripped[1..stripped.len() - 1]
+    } else {
+        stripped
+    };
+    let host = bare.to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return ip.is_loopback();
+    }
+    false
+}
+
 pub fn reject_self_proxy(address: &str, local_proxy_port: u16) -> Result<()> {
     if local_proxy_port == 0 {
         return Ok(());
@@ -189,6 +208,16 @@ mod tests {
             username: String::new(),
             password: String::new(),
         }
+    }
+
+    #[test]
+    fn loopback_host_detection() {
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("mcp.localhost"));
+        assert!(!is_loopback_host("api2.cursor.sh"));
+        assert!(!is_loopback_host("192.168.0.1"));
     }
 
     #[test]

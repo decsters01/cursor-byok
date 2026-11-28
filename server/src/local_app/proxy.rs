@@ -169,10 +169,10 @@ impl HttpHandler for CursorRelay {
         _ctx: &HttpContext,
         request: &Request<Body>,
     ) -> bool {
-        request
-            .uri()
-            .authority()
-            .is_some_and(|authority| is_cursor_host(authority.host()))
+        request.uri().authority().is_some_and(|authority| {
+            let host = authority.host();
+            !crate::network::is_loopback_host(host) && is_cursor_host(host)
+        })
     }
 
     async fn should_intercept_tls(
@@ -180,7 +180,9 @@ impl HttpHandler for CursorRelay {
         _ctx: &HttpContext,
         hello: hudsucker::rustls::server::ClientHello<'_>,
     ) -> bool {
-        hello.server_name().is_some_and(is_cursor_host)
+        hello
+            .server_name()
+            .is_some_and(|host| !crate::network::is_loopback_host(host) && is_cursor_host(host))
     }
 }
 
