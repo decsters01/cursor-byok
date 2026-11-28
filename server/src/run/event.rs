@@ -10,6 +10,10 @@ use crate::model::{CheckpointId, ToolCall, ToolRoundId, Usage};
 pub enum RunFailure {
     Protocol(String),
     Provider(String),
+    Resource {
+        message: String,
+        retryable: bool,
+    },
     Store(String),
     Client(String),
 }
@@ -19,6 +23,7 @@ impl RunFailure {
         match self {
             Self::Protocol(_) => "protocol",
             Self::Provider(_) => "provider",
+            Self::Resource { .. } => "provider",
             Self::Store(_) => "store",
             Self::Client(_) => "client",
         }
@@ -31,6 +36,10 @@ impl From<crate::Error> for RunFailure {
         match error {
             Error::Protocol(message) | Error::Config(message) => Self::Protocol(message),
             Error::Provider(message) | Error::Alias(message) => Self::Provider(message),
+            Error::Resource { message, retryable } => Self::Resource {
+                message,
+                retryable,
+            },
             Error::Upstream(failure) => Self::Provider(failure.to_string()),
             Error::Store(message) => Self::Store(message),
             Error::Cancelled => Self::Client("run was cancelled".into()),

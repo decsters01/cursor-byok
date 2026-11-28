@@ -121,6 +121,19 @@ pub enum OAuthPollResponse {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+pub enum InstallPluginResponse {
+    #[serde(rename_all = "camelCase")]
+    Installed {
+        id: String,
+        name: String,
+        replaced: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Exists { id: String, name: String },
+}
+
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportResponse {
     pub added: usize,
@@ -150,6 +163,39 @@ impl PluginRegistry {
                 oauth_sessions: Mutex::new(HashMap::new()),
             }),
         })
+    }
+
+    pub async fn install_plugin(
+        &self,
+        path: &std::path::Path,
+        replace: bool,
+    ) -> Result<InstallPluginResponse> {
+        let executable = self.executable()?;
+        match self
+            .inner
+            .catalog
+            .install_user_plugin(path, &executable, replace)
+            .await?
+        {
+            super::user_install::PrepareOutcome::Exists { id, name } => {
+                Ok(InstallPluginResponse::Exists { id, name })
+            }
+            super::user_install::PrepareOutcome::Pending(pending) => {
+                let id = pending.id.clone();
+                let name = pending.name.clone();
+                let replaced = pending.replaced;
+                if let Some(worker) = self.inner.workers.lock().await.remove(&id) {
+                    worker.stop().await;
+                }
+                pending.commit()?;
+                *self.inner.entries.write().await = None;
+                Ok(InstallPluginResponse::Installed {
+                    id,
+                    name,
+                    replaced,
+                })
+            }
+        }
     }
 
     pub async fn plugins(&self) -> Vec<PluginDescriptor> {
@@ -336,7 +382,7 @@ impl PluginRegistry {
                         let patch = completed_resource_patch(status, patch);
                         if let (Some(patch), Some((resource_type, record))) = (patch, resource.as_ref()) {
                             if let Err(error) = registry.inner.state
-                                .apply_patch(&plugin_id, resource_type, &record.id, patch).await
+                                .apply_patch_if_current(&plugin_id, resource_type, record, patch).await
                             {
                                 tracing::warn!(plugin = %plugin_id, %error, "failed to apply plugin resource patch");
                             }
@@ -883,8 +929,9 @@ impl PluginRegistry {
         let patch: ResourcePatch = serde_json::from_value(value)?;
         self.inner
             .state
-            .apply_patch(plugin_id, resource_type, resource_id, patch)
+            .apply_patch_if_current(plugin_id, resource_type, &record, patch)
             .await
+            .map(|_| ())
     }
 
     pub async fn resource_action(
@@ -933,7 +980,7 @@ impl PluginRegistry {
         if let Some(patch) = result.patch.clone() {
             self.inner
                 .state
-                .apply_patch(plugin_id, resource_type, resource_id, patch)
+                .apply_patch_if_current(plugin_id, resource_type, &record, patch)
                 .await?;
         }
         Ok(serde_json::to_value(ResourceActionResponse::from(result))?)

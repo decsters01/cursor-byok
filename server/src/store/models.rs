@@ -74,7 +74,7 @@ impl Store {
         let mut session = self.write_session().await?;
         let mut transaction = session.begin().await?;
         for (hash, input) in &normalized {
-            insert_model(&mut transaction, hash, input, now).await?;
+            insert_model(transaction.as_mut(), hash, input, now).await?;
         }
         transaction.commit().await?;
         session.committed();
@@ -105,7 +105,7 @@ impl Store {
         let mut inserted = 0;
         for (hash, input) in &normalized {
             inserted += usize::from(
-                insert_model_with_conflict(&mut transaction, hash, input, now, true).await?,
+                insert_model_with_conflict(transaction.as_mut(), hash, input, now, true).await?,
             );
         }
         transaction.commit().await?;
@@ -127,7 +127,7 @@ impl Store {
         let now = now_ms();
         let mut session = self.write_session().await?;
         let mut transaction = session.begin().await?;
-        super::aliases::ensure_model_name_available(&mut transaction, &input.model_id, &next_hash)
+        super::aliases::ensure_model_name_available(transaction.as_mut(), &input.model_id, &next_hash)
             .await?;
         if next_hash != current.model_hash {
             sqlx::query("UPDATE llm_calls SET model_hash = NULL WHERE model_hash = ?")

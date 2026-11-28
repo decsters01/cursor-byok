@@ -44,6 +44,8 @@ async fn setup() -> (Router, cursor_server::store::Store) {
 
 fn model_input() -> ModelConfigInput {
     ModelConfigInput {
+        supports_images: Some(true),
+        supports_tools: Some(true),
         sort_order: 0,
         display_name: "Agent model".into(),
         group_name: None,

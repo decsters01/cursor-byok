@@ -1,5 +1,5 @@
 //! Transactional alias configuration storage; source references intentionally may dangle.
-use sqlx::{Row, Sqlite, Transaction};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 
 use crate::{
     alias::configuration::{normalize_alias_input, Alias, AliasInput, AliasSettings, ReturnMode},
@@ -176,7 +176,7 @@ impl Store {
 
 /// Enforce the same namespace when API channels are created or renamed.
 pub(super) async fn ensure_model_name_available(
-    transaction: &mut Transaction<'_, Sqlite>,
+    connection: &mut SqliteConnection,
     model_id: &str,
     model_hash: &str,
 ) -> Result<()> {
@@ -188,7 +188,7 @@ pub(super) async fn ensure_model_name_available(
     .bind(model_hash)
     .bind(model_id)
     .bind(model_hash)
-    .fetch_one(&mut **transaction)
+    .fetch_one(connection)
     .await?;
     if collision {
         return Err(Error::Config(
