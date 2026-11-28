@@ -342,12 +342,9 @@ const PLUGINS: &[(&str, &[(&str, &str)])] = &[
     ("codex-auth", CODEX_AUTH),
     ("grok-auth", GROK_AUTH),
     ("antigravity-auth", ANTIGRAVITY_AUTH),
-<<<<<<< HEAD
     ("claude-auth", CLAUDE_AUTH),
     ("opencode-auth", OPENCODE_AUTH),
-=======
     ("copilot-auth", COPILOT_AUTH),
->>>>>>> pr-upstream-510
 ];
 
 /// 内置插件的 id 和目录名都不能被用户安装覆盖。
