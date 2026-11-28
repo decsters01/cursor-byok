@@ -1,5 +1,5 @@
 //! Transactional alias configuration storage; source references intentionally may dangle.
-use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
+use sqlx::{Row, SqliteConnection, Transaction};
 
 use crate::{
     alias::configuration::{normalize_alias_input, Alias, AliasInput, AliasSettings, ReturnMode},
