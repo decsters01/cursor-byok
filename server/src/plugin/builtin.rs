@@ -462,16 +462,13 @@ mod tests {
             .path()
             .join("antigravity-auth/assets/antigravity.svg")
             .is_file());
-<<<<<<< HEAD
         // 新插件也必须被完整预装,否则模型同步永远为 0。
         assert!(root.path().join("opencode-auth/plugin.json").is_file());
         assert!(root
             .path()
             .join("opencode-auth/assets/opencode.svg")
             .is_file());
-=======
         assert!(root.path().join("copilot-auth/token.ts").is_file());
->>>>>>> pr-upstream-510
 
         // 版本一致:本地改动与额外文件保持原样,不发生任何写盘。
         std::fs::write(plugin.join("main.ts"), "edited").unwrap();
