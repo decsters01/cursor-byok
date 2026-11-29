@@ -532,6 +532,31 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn empty_turns_never_enter_the_retry_budget() {
+        // The OpenAI Chat provider reports a reasoning-only turn as this
+        // terminal resource failure; reproducing it eight times only delays
+        // the error the user needs to see.
+        let stream = Box::pin(tokio_stream::iter(vec![
+            Ok(ModelEvent::Start {
+                model_call_id: "attempt".into(),
+            }),
+            Err(crate::Error::Resource {
+                message: "upstream returned no content for this turn (reasoning-only output): \
+                          the output budget was consumed by reasoning"
+                    .into(),
+                retryable: false,
+            }),
+        ]));
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let failure = consume_model_cycle(stream, &tx, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(!failure.retryable);
+        assert_eq!(failure.failure.category(), "provider");
+        assert!(!super::super::model_retry::should_retry(&failure, 0));
+    }
+
     #[test]
     fn other_provider_errors_are_retryable() {
         let result = failure(

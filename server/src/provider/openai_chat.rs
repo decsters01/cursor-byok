@@ -121,6 +121,10 @@ impl Provider for OpenAiChatProvider {
             let mut final_usage = None;
             let mut finish = None;
             let mut saw_done_marker = false;
+            // `[DONE]` alone is not content: a turn may end with only reasoning
+            // deltas, or with none at all, and must not become a fabricated stop.
+            let mut saw_delta = false;
+            let mut emitted_text = false;
             let mut loop_iteration: u64 = 0;
             loop {
                 loop_iteration += 1;
@@ -159,17 +163,21 @@ impl Provider for OpenAiChatProvider {
                 let Some(choice) = value.get("choices").and_then(Value::as_array).and_then(|values| values.first()) else { continue; };
                 let delta = choice.get("delta").unwrap_or(&Value::Null);
                 if let Some(reasoning_delta) = delta.get("reasoning_content").or_else(|| delta.get("reasoning")).and_then(Value::as_str).filter(|text| !text.is_empty()) {
+                    saw_delta = true;
                     if !thinking_open { thinking_open = true; yield ModelEvent::ThinkingStart; }
                     reasoning.push_str(reasoning_delta);
                     yield ModelEvent::ThinkingDelta(reasoning_delta.into());
                 }
                 if let Some(content) = delta.get("content").and_then(Value::as_str).filter(|text| !text.is_empty()) {
+                    saw_delta = true;
+                    emitted_text = true;
                     if thinking_open { thinking_open = false; yield ModelEvent::ThinkingEnd; }
                     if !text_open { text_open = true; yield ModelEvent::TextStart; }
                     yield ModelEvent::TextDelta(content.into());
                 }
                 if let Some(tool_deltas) = delta.get("tool_calls").and_then(Value::as_array) {
                     for (position, tool) in tool_deltas.iter().enumerate() {
+                        saw_delta = true;
                         let index = tool.get("index").and_then(Value::as_u64).map_or(position, |index| index as usize);
                         let id = tool.get("id").and_then(Value::as_str);
                         let function = tool.get("function").unwrap_or(&Value::Null);
@@ -208,11 +216,51 @@ impl Provider for OpenAiChatProvider {
                     value: json!({"reasoning_content": reasoning}),
                 });
             }
-            let finish = finish.or_else(|| saw_done_marker.then_some(if tools.is_empty() { FinishReason::Stop } else { FinishReason::ToolUse }))
-                .ok_or_else(|| Error::Provider("OpenAI Chat stream ended without finish_reason".into()))?;
+            // HTTP 200 hides a reasoning-only turn: the model spent the whole
+            // output budget on reasoning and the upstream streamed nothing the
+            // client can use. Reporting a stop would checkpoint an empty
+            // assistant turn and mark the run completed.
+            if !emitted_text && tools.is_empty() && final_usage.is_some_and(|usage| is_reasoning_only(&usage)) {
+                Err(no_content_error("the output budget was consumed by reasoning"))?;
+            }
+            let finish = match finish {
+                Some(finish) => finish,
+                // `[DONE]` alone is only a transport marker, so it may only
+                // complete a turn that actually streamed text or a tool call.
+                None if saw_done_marker && !tools.is_empty() => FinishReason::ToolUse,
+                None if saw_done_marker && emitted_text => FinishReason::Stop,
+                None if saw_done_marker && saw_delta => {
+                    Err(no_content_error("only reasoning was streamed before the turn ended"))?
+                }
+                None if saw_done_marker => {
+                    Err(no_content_error("the stream ended without any content, thinking or tool call"))?
+                }
+                None => Err(Error::Provider("OpenAI Chat stream ended without finish_reason".into()))?,
+            };
             yield ModelEvent::Done(finish);
         })
     }
+}
+
+/// Reports a turn the upstream answered with HTTP 200 but no usable output.
+/// `retryable: false` is the existing terminal provider disposition: the same
+/// prompt and budget reproduce the same empty turn, so `should_retry` must not
+/// spend its attempts on it.
+fn no_content_error(reason: &str) -> Error {
+    Error::Resource {
+        message: format!(
+            "upstream returned no content for this turn (reasoning-only output): {reason}"
+        ),
+        retryable: false,
+    }
+}
+
+/// Detects a turn where the reported completion tokens are entirely reasoning.
+fn is_reasoning_only(usage: &Usage) -> bool {
+    matches!(
+        (usage.reasoning_tokens, usage.output_tokens),
+        (Some(reasoning), Some(output)) if output > 0 && reasoning == output
+    )
 }
 
 fn apply_model(
@@ -439,6 +487,190 @@ pub(crate) fn openai_usage(value: &Value) -> Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        config::{ProviderConfig, ProviderKind},
+        model::{ModelInvocation, ModelRequest, PromptSpec, ToolDefinition},
+    };
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Serves one fixed SSE body on a loopback port so the provider runs its
+    /// real request/stream path instead of a mocked event list.
+    async fn stream_sse(body: &'static str) -> Vec<Result<ModelEvent>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let provider = OpenAiChatProvider::new(
+            reqwest::Client::new(),
+            ProviderConfig {
+                kind: ProviderKind::OpenAiChat,
+                request_url: format!("http://{address}/v1/chat/completions"),
+                api_key: "test-key".into(),
+                custom_headers: reqwest::header::HeaderMap::new(),
+                max_output_tokens: Some(256),
+                request_timeout: std::time::Duration::from_secs(10),
+                allowed_body_fields: None,
+            },
+        );
+        let invocation = ModelInvocation {
+            call_id: "call".into(),
+            run_id: "run".into(),
+            conversation_id: "conversation".into(),
+            provider_call_index: 0,
+            request: ModelRequest {
+                prompt: PromptSpec {
+                    instructions: String::new(),
+                    tools: vec![ToolDefinition {
+                        name: "read_file".into(),
+                        description: "reads".into(),
+                        parameters: json!({"type": "object"}),
+                    }],
+                },
+                model: crate::model::ModelSpec::new("test-model"),
+                history: Vec::new(),
+            },
+        };
+        let stream = provider.stream(invocation, tokio_util::sync::CancellationToken::new());
+        futures_util::pin_mut!(stream);
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            events.push(event);
+        }
+        events
+    }
+
+    /// The run loop only skips the retry budget for a non-retryable error, so
+    /// every empty-turn test asserts that disposition.
+    fn terminal_error(events: &[Result<ModelEvent>]) -> &Error {
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(ModelEvent::Done(_)))),
+            "an empty turn must not be reported as completed: {events:?}"
+        );
+        let error = events
+            .last()
+            .and_then(|event| event.as_ref().err())
+            .expect("expected a terminal provider error");
+        let Error::Resource { retryable, .. } = error else {
+            panic!("expected a terminal provider error, got {error:?}");
+        };
+        assert!(!retryable, "empty turns must never be retried");
+        error
+    }
+
+    fn done_reason(events: &[Result<ModelEvent>]) -> FinishReason {
+        let done = events
+            .iter()
+            .filter_map(|event| match event {
+                Ok(ModelEvent::Done(reason)) => Some(*reason),
+                Ok(_) => None,
+                Err(error) => panic!("unexpected provider error: {error:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(done.len(), 1, "expected exactly one Done event");
+        done[0]
+    }
+
+    #[tokio::test]
+    async fn reasoning_only_usage_without_choices_is_terminal() {
+        let events = stream_sse(
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":256,\"total_tokens\":268,\"completion_tokens_details\":{\"reasoning_tokens\":256}}}\n\ndata: [DONE]\n\n",
+        )
+        .await;
+
+        let error = terminal_error(&events);
+        let message = error.to_string();
+        assert!(message.contains("reasoning-only"), "{message}");
+        assert!(message.contains("budget"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn usage_event_without_choices_and_only_reasoning_is_terminal() {
+        let events = stream_sse(
+            "data: {\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":256,\"total_tokens\":268,\"completion_tokens_details\":{\"reasoning_tokens\":256}}}\n\ndata: [DONE]\n\n",
+        )
+        .await;
+
+        let error = terminal_error(&events);
+        assert!(error.to_string().contains("reasoning-only"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn done_marker_without_any_delta_is_terminal() {
+        let events = stream_sse("data: [DONE]\n\n").await;
+
+        let error = terminal_error(&events);
+        assert!(
+            error.to_string().contains("no content for this turn"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reasoning_deltas_without_content_are_terminal() {
+        let events = stream_sse(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"thinking\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n",
+        )
+        .await;
+
+        let error = terminal_error(&events);
+        assert!(
+            error.to_string().contains("no content for this turn"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn content_stream_still_completes_with_stop() {
+        let events = stream_sse(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        )
+        .await;
+
+        assert_eq!(done_reason(&events), FinishReason::Stop);
+    }
+
+    #[tokio::test]
+    async fn content_without_finish_reason_still_completes_with_stop() {
+        let events = stream_sse(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n",
+        )
+        .await;
+
+        assert_eq!(done_reason(&events), FinishReason::Stop);
+    }
+
+    #[tokio::test]
+    async fn tool_call_stream_still_completes_with_tool_use() {
+        let events = stream_sse(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+        )
+        .await;
+
+        assert_eq!(done_reason(&events), FinishReason::ToolUse);
+    }
+
+    #[test]
+    fn reasoning_only_requires_the_whole_completion_to_be_reasoning() {
+        let usage = |output: u64, reasoning: u64| Usage {
+            output_tokens: Some(output),
+            reasoning_tokens: Some(reasoning),
+            ..Default::default()
+        };
+        assert!(is_reasoning_only(&usage(256, 256)));
+        assert!(!is_reasoning_only(&usage(256, 128)));
+        assert!(!is_reasoning_only(&usage(0, 0)));
+    }
 
     #[test]
     fn observed_tool_calls_outrank_ordinary_stop_reasons() {
