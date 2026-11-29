@@ -17,6 +17,7 @@ node_modules
 cursor-server.tar
 /target/
 /server/target/
+/dist-portable/
 /apps/desktop/src-tauri/gen/
 /.tauri/
 /server/*.db
@@ -33,3 +34,4 @@ cursor-tab-server/cursor-tab-server-linux-amd64.tar
 /scripts/cursor-proto/proto/*
 !/scripts/cursor-proto/proto/agent_v1.proto
 !/scripts/cursor-proto/proto/aiserver_v1.proto
+scripts/testbed/evidence/

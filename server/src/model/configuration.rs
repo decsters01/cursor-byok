@@ -126,7 +126,7 @@ pub struct ModelConfigInput {
     pub thinking_budget_tokens: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ModelConfig {
     /// Immutable API channel identity; configuration edits may change model_hash.
     pub source_id: String,
@@ -134,6 +134,12 @@ pub struct ModelConfig {
     pub sort_order: i64,
     pub display_name: String,
     pub group_name: Option<String>,
+    /// Publication switch. Disabled models stay configured (call history,
+    /// aliases and edits keep working) but are not offered to Cursor.
+    /// Deliberately excluded from `model_hash`: toggling it must not
+    /// invalidate references held by calls or aliases.
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
     #[serde(rename = "type")]
     pub model_type: ModelType,
     pub base_url: String,
@@ -201,10 +207,12 @@ impl ModelConfig {
 
     pub fn configure(&self, model: &mut super::ModelSpec) {
         model.display_name = Some(self.display_name.clone());
-        // A request-selected context is authoritative.  Use the saved model
-        // value only when Cursor did not send a context parameter.
-        if model.context_window_tokens.is_none() {
-            model.context_window_tokens = self.context_window_tokens;
+        // The context saved on the model is the authoritative one: it is what
+        // the picker advertises (and the default variant it marks as default).
+        // A context parameter selected in Cursor must not silently override it.
+        model.context_window_tokens = self.context_window_tokens.or(model.context_window_tokens);
+        if model.max_output_tokens.is_none() {
+            model.max_output_tokens = self.max_output_tokens();
         }
         if model.reasoning.effort.is_none() {
             model.reasoning.effort = match self.model_type {
@@ -438,6 +446,12 @@ fn validate_headers(value: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
+/// Models created before the publication switch existed are published; the
+/// same default keeps payloads that omit the field from disabling a model.
+fn enabled_by_default() -> bool {
+    true
+}
+
 fn empty_object() -> serde_json::Value {
     serde_json::json!({})
 }
@@ -487,5 +501,70 @@ impl ModelSpec {
             supports_image_generation: false,
             extra_params: serde_json::json!({}),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configured(context_window_tokens: Option<u64>) -> ModelConfig {
+        ModelConfig {
+            model_hash: "configured-model".into(),
+            sort_order: 0,
+            display_name: "Configured".into(),
+            group_name: None,
+            enabled: true,
+            model_type: ModelType::OpenAi,
+            base_url: "https://provider.example/v1/chat/completions".into(),
+            use_full_url: true,
+            api_key: "provider-secret".into(),
+            source_id: "00000000-0000-4000-8000-000000000002".into(),
+            supports_images: None,
+            supports_tools: None,
+            tooltip_data: "Configured".into(),
+            model_id: "upstream-model".into(),
+            reasoning_effort: None,
+            openai_endpoint: OPENAI_CHAT_ENDPOINT.into(),
+            openai_extra_params_enabled: false,
+            openai_extra_params: serde_json::json!({}),
+            custom_headers_enabled: false,
+            custom_headers: serde_json::json!({}),
+            anthropic_extra_params_enabled: false,
+            anthropic_extra_params: serde_json::json!({}),
+            context_window_tokens,
+            max_completion_tokens: None,
+            anthropic_max_tokens: None,
+            anthropic_thinking_effort: None,
+            thinking_budget_tokens: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn configured_context_window_wins_over_the_request_selection() {
+        let model = configured(Some(272_000));
+        let mut selected = ModelSpec::new("configured-model");
+        selected.context_window_tokens = Some(800_000);
+        model.configure(&mut selected);
+        assert_eq!(selected.context_window_tokens, Some(272_000));
+
+        let mut defaulted = ModelSpec::new("configured-model");
+        model.configure(&mut defaulted);
+        assert_eq!(defaulted.context_window_tokens, Some(272_000));
+    }
+
+    #[test]
+    fn request_context_survives_when_the_model_has_no_configured_window() {
+        let model = configured(None);
+        let mut selected = ModelSpec::new("configured-model");
+        selected.context_window_tokens = Some(800_000);
+        model.configure(&mut selected);
+        assert_eq!(selected.context_window_tokens, Some(800_000));
+
+        let mut defaulted = ModelSpec::new("configured-model");
+        model.configure(&mut defaulted);
+        assert_eq!(defaulted.context_window_tokens, None);
     }
 }

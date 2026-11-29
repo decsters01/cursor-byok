@@ -1,10 +1,13 @@
 import type { JsonValue, PluginContext } from "../plugin.ts";
 import type { LlmContentPart, LlmRequest, ModelEvent, ProviderOutput } from "../provider.ts";
+import { HttpError, providerEventError } from "../provider.ts";
 
 /** 本协议产生的回放状态种类;与宿主内置 Chat Provider 一致,可互相回放。 */
 export const REPLAY_KIND = "openai_chat";
 
-import { HttpError, providerEventError } from "../provider.ts";
+// 插件历史上从协议入口导入 HttpError(非 2xx 响应会抛出它);
+// 在这里转出,保证 `cursor-byok:protocol/openai-chat` 的旧导入不会断链。
+export { HttpError };
 
 export type OpenAiChatCall = {
   url: string;

@@ -96,6 +96,38 @@ pub(crate) struct KnowledgeBaseRemoveResponse {
     success: bool,
 }
 
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct FetchRelevantKnowledgeForConversationRequest {
+    #[prost(string, tag = "1")]
+    request_id: String,
+    #[prost(bytes = "vec", repeated, tag = "2")]
+    conversation: Vec<Vec<u8>>,
+    #[prost(string, optional, tag = "3")]
+    git_origin: Option<String>,
+    #[prost(int32, optional, tag = "4")]
+    limit: Option<i32>,
+    #[prost(string, repeated, tag = "5")]
+    tagged_filenames: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct FetchRelevantKnowledgeForConversationResponse {
+    #[prost(message, repeated, tag = "1")]
+    knowledge_items: Vec<RelevantKnowledgeItem>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct RelevantKnowledgeItem {
+    #[prost(string, tag = "1")]
+    title: String,
+    #[prost(string, tag = "2")]
+    knowledge: String,
+    #[prost(string, tag = "3")]
+    knowledge_id: String,
+    #[prost(bool, tag = "4")]
+    is_generated: bool,
+}
+
 /// 规则存储与并发锁;经 axum Extension 注入四个 handler。
 #[derive(Clone)]
 pub struct KnowledgeService {
@@ -325,6 +357,114 @@ pub async fn remove(
     proto(KnowledgeBaseRemoveResponse { success: true })
 }
 
+/// Rules persisted in the shared (global) store, independent of any git
+/// origin. Cursor asks for these before every conversation so they can be
+/// injected into the system prompt.
+pub async fn relevant(
+    Extension(upstream): Extension<proxy::CursorProxy>,
+    Extension(service): Extension<KnowledgeService>,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    let (parts, body) = buffered(request).await?;
+    let message: FetchRelevantKnowledgeForConversationRequest = connect::decode_unary(&body)?;
+    let _guard = service.inner.lock.lock().await;
+    let store = &service.inner.store;
+
+    if sync::replay(&upstream, &parts.headers, store).await? {
+        match proxy::forward_buffered(&upstream, Request::from_parts(parts, Body::from(body))).await
+        {
+            Ok(response) if response.status.is_success() => return Ok(response.into_response()),
+            Ok(response) => {
+                tracing::warn!(status = %response.status, "rules upstream rejected relevant knowledge; serving local cache");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "rules upstream unavailable for relevant knowledge; serving local cache");
+            }
+        }
+    }
+
+    let mut records = store.list()?;
+    if let Some(git_origin) = message
+        .git_origin
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        records.retain(|record| record.git_origin == git_origin);
+    }
+    if let Some(limit) = message.limit.filter(|limit| *limit >= 0) {
+        records.truncate(limit as usize);
+    }
+    proto(FetchRelevantKnowledgeForConversationResponse {
+        knowledge_items: records
+            .into_iter()
+            .map(|record| RelevantKnowledgeItem {
+                title: record.title,
+                knowledge: record.knowledge,
+                knowledge_id: record.id,
+                is_generated: record.is_generated,
+            })
+            .collect(),
+    })
+}
+
+/// Renders the shared local rules as a system-prompt section. The store is the
+/// same markdown source the KnowledgeBase handlers write to, so a rule added or
+/// removed in the Cursor UI shows up on the next conversation.
+pub fn global_rules_section(root: &std::path::Path) -> Result<String> {
+    let records = match RuleStore::open(root.to_path_buf()).and_then(|store| store.list()) {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read global rules; continuing without them");
+            return Ok(String::new());
+        }
+    };
+    let mut section = String::from(
+        "<shared_user_rules description=\"These shared local rules apply to every conversation. Follow them when relevant.\">",
+    );
+    let mut entries = 0;
+    for record in records {
+        let content = rule_content(&record.knowledge);
+        if content.is_empty() {
+            continue;
+        }
+        entries += 1;
+        section.push_str("\n<rule file=\"");
+        section.push_str(&escape_xml(&format!("{}.md", record.id)));
+        section.push_str("\">\n");
+        section.push_str(&escape_xml(content));
+        section.push_str("\n</rule>");
+    }
+    if entries == 0 {
+        return Ok(String::new());
+    }
+    section.push_str("\n</shared_user_rules>");
+    Ok(section)
+}
+
+/// Strips a YAML front matter block so only the rule body reaches the model.
+fn rule_content(knowledge: &str) -> &str {
+    let trimmed = knowledge.trim();
+    if !trimmed.starts_with("---") {
+        return trimmed;
+    }
+    let rest = trimmed[3..].trim_start_matches([' ', '\t']);
+    let Some(rest) = rest.strip_prefix('\n') else {
+        return trimmed;
+    };
+    match rest.find("\n---") {
+        Some(end) => rest[end + 4..].trim(),
+        None => trimmed,
+    }
+}
+
+fn escape_xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 async fn buffered(request: Request<Body>) -> Result<(axum::http::request::Parts, Bytes)> {
     let (parts, body) = request.into_parts();
     let body = to_bytes(body, usize::MAX)
@@ -353,4 +493,64 @@ fn proto(message: impl Message) -> Result<Response<Body>> {
             .expect("body length is always a valid header value"),
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: &str, knowledge: &str, git_origin: &str) -> RuleRecord {
+        RuleRecord {
+            id: id.into(),
+            knowledge: knowledge.into(),
+            title: format!("title-{id}"),
+            created_at: "2026-08-25T00:00:00.000Z".into(),
+            is_generated: false,
+            git_origin: git_origin.into(),
+        }
+    }
+
+    #[test]
+    fn global_rules_section_is_empty_without_rules() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            global_rules_section(&root.path().join("rules/global")).unwrap(),
+            ""
+        );
+    }
+
+    #[test]
+    fn global_rules_section_renders_every_rule_escaped() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("rules/global");
+        let store = RuleStore::open(directory.clone()).unwrap();
+        store
+            .upsert(&record("local-1", "always write tests", ""))
+            .unwrap();
+        store
+            .upsert(&record("local-2", "prefer <small> diffs & snippets", ""))
+            .unwrap();
+
+        let section = global_rules_section(&directory).unwrap();
+        assert!(section.starts_with("<shared_user_rules"));
+        assert!(section.ends_with("</shared_user_rules>"));
+        assert!(section.contains("<rule file=\"local-1.md\">\nalways write tests\n</rule>"));
+        assert!(section.contains("prefer &lt;small&gt; diffs &amp; snippets"));
+    }
+
+    #[test]
+    fn rule_content_strips_yaml_front_matter() {
+        assert_eq!(
+            rule_content("---\ntitle: x\nalways: y\n---\nalways write tests"),
+            "always write tests"
+        );
+        assert_eq!(
+            rule_content("always write tests with a --- inside"),
+            "always write tests with a --- inside"
+        );
+        assert_eq!(
+            rule_content("---\nunterminated: yes"),
+            "---\nunterminated: yes"
+        );
+    }
 }

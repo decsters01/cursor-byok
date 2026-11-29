@@ -695,6 +695,8 @@ async fn subagent_retries_without_message_id_stay_idempotent() {
     );
     let conversation = "synthetic-retry-conversation";
 
+    // First attempt and a client retry with fresh request ids but the same
+    // id-less message must map onto one runtime event.
     let first = run_to_terminal(
         &registry,
         "synthetic-retry-a",
@@ -715,6 +717,8 @@ async fn subagent_retries_without_message_id_stay_idempotent() {
     assert!(retry.get("error").is_none(), "{retry}");
     wait_until_idle(store.pool(), conversation).await;
 
+    // A different id-less message in the same conversation keeps its own
+    // identity instead of collapsing into the first event.
     provider.push(completed());
     let other = run_to_terminal(
         &registry,
@@ -979,6 +983,7 @@ async fn run_to_terminal(
     }
 }
 
+// Windows Cursor emits subagent kickoff messages without a message_id.
 fn subagent_run(text: &str, conversation_id: &str) -> pb::AgentClientMessage {
     let mut message = protocol_client_run(text, "");
     let Some(pb::agent_client_message::Message::RunRequest(request)) = message.message.as_mut()

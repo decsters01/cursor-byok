@@ -132,6 +132,13 @@ pub(crate) async fn prepare(
         context::merge_local_rules(&mut request_context, rules_dir);
     }
     let request_context = request_context;
+    let explicit_resume = matches!(
+        request
+            .action
+            .as_ref()
+            .and_then(|action| action.action.as_ref()),
+        Some(pb::conversation_action::Action::ResumeAction(_))
+    );
     let ActionProjection {
         mode: mode_number,
         mut turn_user,
@@ -142,6 +149,27 @@ pub(crate) async fn prepare(
         compacting,
         background_completion,
     } = action(request)?;
+    // A resume without a pending tool round has nothing to replay, so the
+    // recovered checkpoint alone would end the run without new progress.
+    let pending_tool_round = if !starts_turn && !compacting {
+        match request
+            .conversation_state
+            .as_ref()
+            .map(|state| state.pending_tool_calls.as_slice())
+            .unwrap_or_default()
+        {
+            [] => None,
+            [pending] => Some(messages::decode_pending(pending)?),
+            pending => {
+                return Err(Error::Protocol(format!(
+                    "Cursor resume contains {} pending assistant messages",
+                    pending.len()
+                )))
+            }
+        }
+    } else {
+        None
+    };
     let checkpoint_mode = if request.subagent_type_name.is_some() {
         Mode::Subagent
     } else {
@@ -313,26 +341,19 @@ pub(crate) async fn prepare(
         .match_checkpoint_prefix(&conversation_id, base_checkpoint_id, &initial_messages)
         .await?;
     initial_messages.drain(..reused);
+    if explicit_resume {
+        initial_messages.extend(break_messages::compile_resume_messages(
+            request_id,
+            &request_context,
+            base_messages.as_deref().unwrap_or_default(),
+            pending_tool_round.is_some(),
+        )?);
+    }
     let action = if compacting {
         RunAction::Compact
     } else if starts_turn {
         RunAction::Start
     } else {
-        let pending_tool_round = match request
-            .conversation_state
-            .as_ref()
-            .map(|state| state.pending_tool_calls.as_slice())
-            .unwrap_or_default()
-        {
-            [] => None,
-            [pending] => Some(messages::decode_pending(pending)?),
-            pending => {
-                return Err(Error::Protocol(format!(
-                    "Cursor resume contains {} pending assistant messages",
-                    pending.len()
-                )))
-            }
-        };
         RunAction::Resume { pending_tool_round }
     };
     let auto_review =
@@ -463,6 +484,9 @@ fn action(request: &pb::AgentRunRequest) -> Result<ActionProjection> {
             };
             let mut turn_user = user.clone();
             if turn_user.message_id.is_empty() {
+                // Windows Cursor sends subagent kickoff messages without a
+                // message_id. Derive a stable identity from the message
+                // content so retries of the same action stay idempotent.
                 turn_user.message_id = synthetic_message_id(&turn_user);
             }
             if turn_user.text.trim() == "/summarize" {

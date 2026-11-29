@@ -190,6 +190,9 @@ pub fn request_context(request: &pb::AgentRunRequest) -> Option<&pb::RequestCont
             pb::conversation_action::Action::ExecutePlanAction(action) => {
                 action.request_context.as_ref()
             }
+            pb::conversation_action::Action::ResumeAction(action) => {
+                action.request_context.as_ref()
+            }
             _ => None,
         })
 }
@@ -625,5 +628,46 @@ mod tests {
         let mut context = pb::RequestContext::default();
         merge_local_rules(&mut context, &directory.path().join("nested/rules"));
         assert!(context.non_file_rules.is_empty());
+    }
+
+    fn request_with(action: pb::conversation_action::Action) -> pb::AgentRunRequest {
+        pb::AgentRunRequest {
+            action: Some(pb::ConversationAction {
+                action: Some(action),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resume_action_contributes_its_request_context() {
+        let resume = pb::ResumeAction {
+            request_context: Some(pb::RequestContext {
+                env: Some(pb::RequestContextEnv {
+                    shell: "pwsh".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let request = request_with(pb::conversation_action::Action::ResumeAction(resume));
+        let context = request_context(&request).expect("resume context");
+        assert_eq!(
+            context
+                .env
+                .as_ref()
+                .and_then(|env| Some(env.shell.as_str())),
+            Some("pwsh")
+        );
+    }
+
+    #[test]
+    fn actions_without_request_context_still_return_none() {
+        let request = request_with(pb::conversation_action::Action::CancelAction(
+            pb::CancelAction::default(),
+        ));
+        assert!(request_context(&request).is_none());
     }
 }

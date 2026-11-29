@@ -30,6 +30,9 @@ pub struct RunEngine {
 /// finished (for example after a cancelled follow-up).
 const CONTINUE_MESSAGE_ID: &str = "runtime:continue";
 const CONTINUE_INSTRUCTION: &str = "Continue from where you left off.";
+/// A summarization call that hangs must not wedge the conversation: the
+/// fallback summary is always available, so give up and use it.
+const AUTO_COMPACTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl RunEngine {
     pub fn new(store: Store, provider: Arc<dyn Provider>) -> Self {
@@ -185,6 +188,11 @@ impl RunEngine {
         // per run. A second refusal after compacting means the current input
         // itself does not fit, and compacting again would only destroy history.
         let mut overflow_compacted = false;
+        // Auto-compaction is scoped to a checkpoint: after compacting, the new
+        // checkpoint is the state that gets evaluated, so a Resume that starts
+        // from an already compacted checkpoint does not compact again.
+        let mut auto_compacted_checkpoint = None;
+        let mut provider_completed = false;
         'model: loop {
             if cancellation.is_cancelled() {
                 return (RunOutcome::Cancelled, usage);
@@ -197,11 +205,18 @@ impl RunEngine {
                 Ok(history) => history,
                 Err(error) => return (RunOutcome::Failed(error.into()), usage),
             };
-            let compaction_estimate = (prepared.action != RunAction::Compact)
-                .then(|| {
-                    super::compaction::compaction_estimate(prepared, &history, context_usage_anchor)
-                })
+            // A Resume can start from a freshly compacted checkpoint while the
+            // latest completed provider usage still describes the pre-compaction
+            // history. Estimate the recovered state directly until this run has
+            // produced a fresh provider call.
+            let may_use_usage_anchor = prepared.action == RunAction::Start || provider_completed;
+            let anchor = may_use_usage_anchor
+                .then_some(context_usage_anchor)
                 .flatten();
+            let compaction_estimate = (prepared.action != RunAction::Compact
+                && auto_compacted_checkpoint != Some(checkpoint))
+            .then(|| super::compaction::compaction_estimate(prepared, &history, anchor))
+            .flatten();
             if let Some(estimated_tokens) = compaction_estimate {
                 if emit(
                     client,
@@ -218,6 +233,7 @@ impl RunEngine {
                 {
                     Ok((next_checkpoint, compaction_usage)) => {
                         checkpoint = next_checkpoint;
+                        auto_compacted_checkpoint = Some(checkpoint);
                         context_usage_anchor = None;
                         if let Some(compaction_usage) = compaction_usage {
                             accumulate_usage(&mut usage, compaction_usage);
@@ -542,6 +558,7 @@ impl RunEngine {
                 );
                 accumulate_usage(&mut usage, cycle_usage);
             }
+            provider_completed = true;
 
             if prepared.action == RunAction::Compact {
                 if !cycle.calls.is_empty() {
@@ -827,6 +844,7 @@ impl RunEngine {
         let drain = tokio::spawn(async move { while discarded_events.recv().await.is_some() {} });
         let mut pending_insertions = Vec::new();
         let mut break_messages = None;
+        let mut compaction_timed_out = false;
         let cycle = {
             let cycle = consume_model_cycle(
                 self.provider.stream(invocation, cycle_cancellation.clone()),
@@ -834,6 +852,8 @@ impl RunEngine {
                 &cycle_cancellation,
             );
             tokio::pin!(cycle);
+            let timeout = tokio::time::sleep(AUTO_COMPACTION_TIMEOUT);
+            tokio::pin!(timeout);
             loop {
                 tokio::select! {
                     biased;
@@ -844,7 +864,7 @@ impl RunEngine {
                         Some(RunCommand::BreakMessages(messages)) => {
                             cycle_cancellation.cancel();
                             break_messages = Some(messages);
-                            break cycle.await;
+                            break Some(cycle.await);
                         }
                         Some(RunCommand::Cancel) => {
                             cycle_cancellation.cancel();
@@ -864,37 +884,66 @@ impl RunEngine {
                             return Err(client_failure());
                         }
                     },
-                    result = &mut cycle => break result,
+                    result = &mut cycle => break Some(result),
+                    _ = &mut timeout => {
+                        compaction_timed_out = true;
+                        cycle_cancellation.cancel();
+                        break None;
+                    }
                 }
             }
         };
         drop(silent_events);
         let _ = drain.await;
-        let (summary, compaction_usage) = match (break_messages.is_some(), cycle) {
-            (true, Ok(cycle)) => (
+        let (summary, compaction_usage) = match (
+            break_messages.is_some(),
+            compaction_timed_out,
+            cycle,
+        ) {
+            (false, true, timed_out) => {
+                tracing::warn!(
+                    timeout_seconds = AUTO_COMPACTION_TIMEOUT.as_secs(),
+                    "automatic compaction timed out; using fallback"
+                );
+                (
+                    super::compaction::fallback_summary(&compactable),
+                    match timed_out {
+                        Some(Ok(cycle)) => cycle.usage,
+                        Some(Err(failure)) => failure.usage,
+                        None => None,
+                    },
+                )
+            }
+            (true, _, Some(Ok(cycle))) => (
                 super::compaction::fallback_summary(&compactable),
                 cycle.usage,
             ),
-            (true, Err(failure)) => (
+            (true, _, Some(Err(failure))) => (
                 super::compaction::fallback_summary(&compactable),
                 failure.usage,
             ),
-            (false, Ok(cycle)) if cycle.calls.is_empty() && !cycle.text.trim().is_empty() => {
+            (false, false, Some(Ok(cycle)))
+                if cycle.calls.is_empty() && !cycle.text.trim().is_empty() =>
+            {
                 (cycle.text.trim().to_string(), cycle.usage)
             }
-            (false, Ok(cycle)) => {
+            (false, false, Some(Ok(cycle))) => {
                 tracing::warn!("automatic compaction returned no usable summary; using fallback");
                 (
                     super::compaction::fallback_summary(&compactable),
                     cycle.usage,
                 )
             }
-            (false, Err(failure)) => {
+            (false, false, Some(Err(failure))) => {
                 tracing::warn!(error = ?failure.failure, "automatic compaction model failed; using fallback");
                 (
                     super::compaction::fallback_summary(&compactable),
                     failure.usage,
                 )
+            }
+            (_, _, None) => {
+                tracing::warn!("automatic compaction ended without a model result; using fallback");
+                (super::compaction::fallback_summary(&compactable), None)
             }
         };
         let event_id = format!("summary:auto:{}:{provider_call_index}", prepared.run_id);

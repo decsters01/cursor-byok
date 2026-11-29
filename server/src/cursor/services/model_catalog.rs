@@ -41,6 +41,10 @@ struct AvailableModel {
     supports_images: Option<bool>,
     #[prost(bool, optional, tag = "14")]
     supports_max_mode: Option<bool>,
+    #[prost(int32, optional, tag = "15")]
+    context_token_limit: Option<i32>,
+    #[prost(int32, optional, tag = "16")]
+    context_token_limit_for_max_mode: Option<i32>,
     #[prost(string, optional, tag = "17")]
     client_display_name: Option<String>,
     #[prost(string, optional, tag = "18")]
@@ -232,20 +236,42 @@ const EFFORTS: [(&str, &str); 5] = [
 const DEFAULT_CONTEXT: &str = "200k";
 
 fn context_options(context_window_tokens: Option<u64>) -> Vec<(String, String)> {
-    let mut contexts = CONTEXTS
-        .into_iter()
-        .map(|(value, display_name)| (value.to_owned(), display_name.to_owned()))
-        .collect::<Vec<_>>();
-    if let Some(tokens) = context_window_tokens {
-        let value = tokens.to_string();
-        let duplicate = contexts
-            .iter()
-            .any(|(existing, _)| parse_token_count(existing) == Some(tokens));
-        if !duplicate {
-            contexts.push((value, format!("{} (Custom)", format_token_count(tokens))));
-        }
+    let configured = configured_context(context_window_tokens);
+    let mut contexts = Vec::with_capacity(CONTEXTS.len() + 1);
+    if let Some(context) = configured.clone() {
+        contexts.push(context);
     }
+    contexts.extend(
+        CONTEXTS
+            .into_iter()
+            .filter(|(value, _)| {
+                configured
+                    .as_ref()
+                    .is_none_or(|(configured_value, _)| configured_value.as_str() != *value)
+            })
+            .map(|(value, display_name)| (value.to_owned(), display_name.to_owned())),
+    );
     contexts
+}
+
+/// The context the model is configured with wins over the static list: the
+/// first context option is what the picker shows by default, so a configured
+/// window must be presented there instead of being appended as "Custom".
+fn configured_context(context_window_tokens: Option<u64>) -> Option<(String, String)> {
+    let tokens = context_window_tokens?;
+    Some(
+        CONTEXTS
+            .into_iter()
+            .find(|(value, _)| parse_token_count(value) == Some(tokens))
+            .map(|(value, display_name)| (value.to_owned(), display_name.to_owned()))
+            .unwrap_or_else(|| (tokens.to_string(), format_token_count(tokens))),
+    )
+}
+
+fn default_context_value(context_window_tokens: Option<u64>) -> String {
+    configured_context(context_window_tokens)
+        .map(|(value, _)| value)
+        .unwrap_or_else(|| DEFAULT_CONTEXT.to_owned())
 }
 
 pub async fn available_models(
@@ -253,7 +279,7 @@ pub async fn available_models(
     Extension(proxy): Extension<CursorProxy>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = published_models(registry.store().models().await?);
     let plugin_models = match registry.plugins() {
         Some(plugins) => plugins.configured_models().await,
         None => Vec::new(),
@@ -291,7 +317,7 @@ pub async fn usable_models(
     Extension(proxy): Extension<CursorProxy>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = published_models(registry.store().models().await?);
     let plugin_models = match registry.plugins() {
         Some(plugins) => plugins.configured_models().await,
         None => Vec::new(),
@@ -323,7 +349,7 @@ pub async fn usable_models(
 pub async fn default_model_for_cli(
     State(registry): State<TransportRegistry>,
 ) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = published_models(registry.store().models().await?);
     let plugin_models = configured_plugin_models(&registry).await;
     Ok(local_response(
         agent::GetDefaultModelForCliResponse {
@@ -334,7 +360,7 @@ pub async fn default_model_for_cli(
 }
 
 pub async fn default_model(State(registry): State<TransportRegistry>) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = published_models(registry.store().models().await?);
     let plugin_models = configured_plugin_models(&registry).await;
     Ok(local_response(
         default_model_response(&models, &plugin_models).encode_to_vec(),
@@ -344,7 +370,7 @@ pub async fn default_model(State(registry): State<TransportRegistry>) -> Result<
 pub async fn default_model_nudge(
     State(registry): State<TransportRegistry>,
 ) -> Result<Response<Body>> {
-    let models = registry.store().models().await?;
+    let models = published_models(registry.store().models().await?);
     let plugin_models = configured_plugin_models(&registry).await;
     Ok(local_response(
         default_model_nudge_response(&models, &plugin_models).encode_to_vec(),
@@ -356,6 +382,13 @@ async fn configured_plugin_models(registry: &TransportRegistry) -> Vec<PluginMod
         Some(plugins) => plugins.configured_models().await,
         None => Vec::new(),
     }
+}
+
+/// Publication switch for the internal catalog: models the user turned off
+/// stay configured but must not reach Cursor's picker, its CLI defaults or the
+/// nudge list.
+fn published_models(models: Vec<ModelConfig>) -> Vec<ModelConfig> {
+    models.into_iter().filter(|model| model.enabled).collect()
 }
 
 fn default_model_details(
@@ -459,12 +492,17 @@ fn unary_payload(body: &Bytes) -> Result<(bool, &[u8])> {
 
 fn available_model(model: &ModelConfig) -> AvailableModel {
     let contexts = context_options(model.context_window_tokens);
+    let default_context = default_context_value(model.context_window_tokens);
+    let context_token_limit = model
+        .context_window_tokens
+        .map(|tokens| tokens.min(i32::MAX as u64) as i32);
     let tooltip = model_tooltip(model);
     let variants = model_variants(
         &model.model_hash,
         &model.display_name,
         &tooltip,
         &contexts,
+        &default_context,
         true,
     );
     let legacy_slugs = variants
@@ -480,6 +518,8 @@ fn available_model(model: &ModelConfig) -> AvailableModel {
         supports_thinking: Some(true),
         supports_images: Some(true),
         supports_max_mode: Some(true),
+        context_token_limit,
+        context_token_limit_for_max_mode: context_token_limit,
         client_display_name: Some(model.display_name.clone()),
         server_model_name: Some(model.model_hash.clone()),
         supports_non_max_mode: Some(true),
@@ -592,6 +632,7 @@ fn model_variants(
     display_name: &str,
     tooltip: &TooltipData,
     contexts: &[(String, String)],
+    default_context: &str,
     thinking: bool,
 ) -> Vec<ModelVariant> {
     // 非思考模型没有 Effort 轴,变体网格只剩 Context × Fast。
@@ -614,6 +655,7 @@ fn model_variants(
                     name,
                     display_name,
                     tooltip,
+                    default_context,
                     context,
                     context_name,
                     *effort,
@@ -629,13 +671,14 @@ fn model_variant(
     name: &str,
     display_name: &str,
     tooltip: &TooltipData,
+    default_context: &str,
     context: &str,
     context_name: &str,
     effort: Option<(&str, &str)>,
     fast: bool,
 ) -> ModelVariant {
     let mut suffix = Vec::with_capacity(3);
-    if context != DEFAULT_CONTEXT {
+    if context != default_context {
         suffix.push(context_name);
     }
     if let Some((_, effort_name)) = effort {
@@ -653,7 +696,7 @@ fn model_variant(
         )
     };
     let is_default =
-        context == DEFAULT_CONTEXT && !fast && effort.is_none_or(|(effort, _)| effort == "high");
+        context == default_context && !fast && effort.is_none_or(|(effort, _)| effort == "high");
     let mut parameter_values = vec![ModelParameterValue {
         id: "context".into(),
         value: context.into(),
@@ -704,7 +747,14 @@ fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
     };
     // Effort 与上下文档位由宿主统一提供,与内置模型一致;插件不再声明这两项。
     let contexts = context_options(None);
-    let variants = model_variants(&model.id, &model.display_name, &tooltip, &contexts, true);
+    let variants = model_variants(
+        &model.id,
+        &model.display_name,
+        &tooltip,
+        &contexts,
+        DEFAULT_CONTEXT,
+        true,
+    );
     let legacy_slugs = variants
         .iter()
         .filter_map(|variant| variant.legacy_slug.clone())
@@ -718,6 +768,8 @@ fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
         supports_thinking: Some(true),
         supports_images: Some(model.images),
         supports_max_mode: Some(false),
+        context_token_limit: None,
+        context_token_limit_for_max_mode: None,
         client_display_name: Some(model.display_name.clone()),
         server_model_name: Some(model.id.clone()),
         supports_non_max_mode: Some(true),
@@ -792,6 +844,11 @@ fn available_alias(view: &crate::alias::AliasView) -> AvailableModel {
         supports_images: Some(view.parameters.images == Some(true)),
         supports_thinking: Some(false),
         supports_max_mode: Some(false),
+        context_token_limit: view
+            .parameters
+            .context_window_tokens
+            .map(|tokens| tokens.min(i32::MAX as u64) as i32),
+        context_token_limit_for_max_mode: None,
         supports_non_max_mode: Some(true),
         client_display_name: Some(name.clone()),
         server_model_name: Some(name.clone()),
@@ -861,6 +918,7 @@ mod tests {
             sort_order: 0,
             display_name: "Local Model".into(),
             group_name: None,
+            enabled: true,
             model_type: ModelType::OpenAi,
             base_url: "https://provider.example/v1/chat/completions".into(),
             use_full_url: true,
@@ -933,6 +991,77 @@ mod tests {
     }
 
     #[test]
+    fn configured_context_leads_the_context_options() {
+        let mut model = model();
+        model.context_window_tokens = Some(272_000);
+        let mapped = available_model(&model);
+        let context = mapped
+            .parameter_definitions
+            .iter()
+            .find(|parameter| parameter.id == "context")
+            .expect("context parameter");
+        let values = context
+            .parameter_type
+            .as_ref()
+            .and_then(|kind| kind.enum_parameter.as_ref())
+            .expect("enum values")
+            .values
+            .iter()
+            .map(|value| value.value.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(values, ["272000", "200k", "356k", "500k", "800k", "1m"]);
+        let configured = context
+            .parameter_type
+            .as_ref()
+            .and_then(|kind| kind.enum_parameter.as_ref())
+            .expect("enum values")
+            .values
+            .iter()
+            .find(|value| value.value == "272000")
+            .unwrap();
+        assert_eq!(configured.display_name.as_deref(), Some("272K"));
+        assert_eq!(mapped.context_token_limit, Some(272_000));
+        assert_eq!(mapped.context_token_limit_for_max_mode, Some(272_000));
+    }
+
+    #[test]
+    fn configured_context_is_the_default_variant() {
+        let mut model = model();
+        model.context_window_tokens = Some(272_000);
+        let mapped = available_model(&model);
+        let default = mapped
+            .variants
+            .iter()
+            .find(|variant| variant.is_default_max_config == Some(true))
+            .expect("default variant");
+        assert_eq!(
+            default.variant_string_representation.as_deref(),
+            Some("local-model-hash[context=272000,reasoning=high,fast=false]")
+        );
+        // The configured window is the baseline, so its display name carries no
+        // context suffix the way the other context buckets do.
+        assert_eq!(
+            default.display_name_outside_picker.as_deref(),
+            Some("Local Model <span style=\"color: var(--cursor-text-tertiary);\">High</span>")
+        );
+    }
+
+    #[test]
+    fn model_without_configured_context_keeps_the_200k_default() {
+        let mapped = available_model(&model());
+        assert_eq!(mapped.context_token_limit, None);
+        let default = mapped
+            .variants
+            .iter()
+            .find(|variant| variant.is_default_max_config == Some(true))
+            .expect("default variant");
+        assert_eq!(
+            default.variant_string_representation.as_deref(),
+            Some("local-model-hash[context=200k,reasoning=high,fast=false]")
+        );
+    }
+
+    #[test]
     fn cli_default_responses_use_the_local_model_hash() {
         let models = vec![model()];
         let details = default_model_details(&models, &[]).expect("default model");
@@ -947,5 +1076,29 @@ mod tests {
             nudge.models_with_no_default_switch,
             vec!["local-model-hash"]
         );
+    }
+
+    /// The publication switch hides a model from every Cursor-facing catalog,
+    /// so a fully disabled catalog has no default model to offer.
+    #[test]
+    fn disabled_models_are_not_published_to_cursor() {
+        let mut disabled = model();
+        disabled.enabled = false;
+        let published = published_models(vec![disabled.clone()]);
+        assert!(published.is_empty());
+
+        let details = default_model_details(&published, &[]);
+        assert!(details.is_none());
+        assert_eq!(default_model_id(&published, &[]), "");
+        assert_eq!(default_model_response(&published, &[]).model, "");
+        assert!(default_model_nudge_response(&published, &[])
+            .models_with_no_default_switch
+            .is_empty());
+
+        let mut enabled = model();
+        enabled.model_hash = "published-model-hash".into();
+        let published = published_models(vec![disabled, enabled]);
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].model_hash, "published-model-hash");
     }
 }
