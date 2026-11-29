@@ -648,9 +648,12 @@ async fn assistant_terminated_history_is_sent_with_a_user_tail() {
 
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
+    // An explicit ResumeAction carries its own continuation prompt, so the
+    // resumed history ends with that message rather than the transient
+    // `runtime:continue` tail used when the resume is implicit.
     let tail = requests[1].history.last().unwrap();
     assert_eq!(tail.role, Role::User);
-    assert_eq!(tail.message_id, "runtime:continue");
+    assert_eq!(tail.message_id, "resume-prompt:tail-resume");
     assert_eq!(
         requests[1].history[..requests[1].history.len() - 1]
             .iter()
@@ -658,7 +661,7 @@ async fn assistant_terminated_history_is_sent_with_a_user_tail() {
             .collect::<Vec<_>>()
             .len(),
         requests[0].history.len() + 1,
-        "committed history plus the first answer, then the transient tail"
+        "committed history plus the first answer, then the continuation prompt"
     );
     let stored = store
         .load_current_messages(&ConversationId::new("tail-conversation"))

@@ -22,6 +22,9 @@ const FALLBACK_CHARS: usize = 12_000;
 /// there was room. A proportional reserve absorbs that drift and scales with
 /// the model: a 200K window keeps 20K free and a 1M window keeps 100K.
 const CONTEXT_RESERVE_DIVISOR: u64 = 10;
+/// Floor for the output reserve: a model without a configured output cap still
+/// needs room for the answer that follows the prompt.
+const MIN_OUTPUT_RESERVE: u64 = 4_096;
 pub(super) const OUTPUT_TOKENS: u64 = 4_096;
 pub(super) const INSTRUCTIONS: &str = "Summarize the conversation for the next model turn. Preserve goals, constraints, decisions, files, commands, errors, results, and unfinished work. Do not call tools. Return only the concise durable summary.";
 
@@ -30,8 +33,26 @@ pub(super) fn context_budget(context_window: u64) -> u64 {
     context_window.saturating_sub(context_window / CONTEXT_RESERVE_DIVISOR)
 }
 
+/// Prompt budget that also respects the model's configured output ceiling:
+/// keeping the full output allowance free is what a 1M-window model with a
+/// 128K answer budget needs, and the proportional reserve alone under-counts it.
+/// Without a configured output cap the proportional reserve is the whole rule.
+pub(super) fn model_context_budget(context_window: u64, max_output_tokens: Option<u64>) -> u64 {
+    let proportional = context_budget(context_window);
+    let Some(output) = max_output_tokens else {
+        return proportional;
+    };
+    let reserve = output
+        .saturating_add(MIN_OUTPUT_RESERVE)
+        .max(context_window / CONTEXT_RESERVE_DIVISOR);
+    context_window.saturating_sub(reserve)
+}
+
 pub(super) fn input_budget(prepared: &PreparedRun) -> Option<u64> {
-    prepared.model.context_window_tokens.map(context_budget)
+    prepared
+        .model
+        .context_window_tokens
+        .map(|window| model_context_budget(window, prepared.model.max_output_tokens))
 }
 
 /// Whether a provider failure means the prompt did not fit.
@@ -292,6 +313,27 @@ mod tests {
         assert_eq!(context_budget(1_000_000), 900_000);
         assert_eq!(context_budget(0), 0);
         assert_eq!(context_budget(1), 1);
+    }
+
+    #[test]
+    fn configured_output_budget_is_reserved_for_the_next_model_call() {
+        // No output cap: the proportional reserve is the whole rule.
+        assert_eq!(model_context_budget(100_000, None), 90_000);
+        // A configured answer budget is kept free on top of the floor.
+        assert_eq!(model_context_budget(100_000, Some(32_000)), 63_904);
+        // The proportional reserve still wins when it is the larger one.
+        assert_eq!(model_context_budget(1_000_000, Some(4_096)), 900_000);
+        assert_eq!(model_context_budget(0, Some(1_000)), 0);
+    }
+
+    #[test]
+    fn input_budget_follows_the_configured_output_cap() {
+        let mut prepared = prepared(100_000);
+        assert_eq!(input_budget(&prepared), Some(90_000));
+        prepared.model.max_output_tokens = Some(32_000);
+        assert_eq!(input_budget(&prepared), Some(63_904));
+        prepared.model.context_window_tokens = None;
+        assert_eq!(input_budget(&prepared), None);
     }
 
     #[test]

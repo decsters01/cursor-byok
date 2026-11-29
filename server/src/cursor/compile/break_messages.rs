@@ -17,6 +17,8 @@ use crate::{
 
 use super::{context, images};
 
+const RESUME_PROMPT: &str = "<resume>\nContinue the unfinished task from the current conversation state. Use the latest workspace context, make concrete progress toward the user's request, and do not repeat work that is already complete.\n</resume>";
+
 pub(crate) enum RuntimeAction {
     Inject(pb::InjectContextAction),
     UserMessage(pb::UserMessageAction),
@@ -258,6 +260,104 @@ fn should_project_request_context(
         .rev()
         .find(|message| message.message_id.starts_with("request-context:"))
         .is_none_or(|previous| previous.content != current.content)
+}
+
+/// Messages a ResumeAction adds on top of the recovered checkpoint: the fresh
+/// request context plus, when there is no pending tool round to replay, a
+/// continuation prompt so the resumed run actually produces new work.
+pub(super) fn compile_resume_messages(
+    request_id: &str,
+    request_context: &pb::RequestContext,
+    history: &[CanonicalMessage],
+    has_pending_tool_round: bool,
+) -> Result<Vec<CanonicalMessage>> {
+    let mut messages = compile_request_context(request_id, request_context, history)?
+        .into_iter()
+        .collect::<Vec<_>>();
+    if !has_pending_tool_round {
+        messages.push(CanonicalMessage::text(
+            format!("resume-prompt:{request_id}"),
+            Role::User,
+            Origin::Prompt,
+            RESUME_PROMPT,
+        ));
+    }
+    Ok(messages)
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+    use crate::model::ContentPart;
+
+    fn request_context(shell: &str) -> pb::RequestContext {
+        pb::RequestContext {
+            env: Some(pb::RequestContextEnv {
+                shell: shell.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn message_text(message: &CanonicalMessage) -> String {
+        match &message.content {
+            MessageContent::Parts { parts } => parts
+                .iter()
+                .filter_map(|part| match part {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            MessageContent::Assistant { text, .. } => text.clone(),
+            MessageContent::ToolResult(result) => result.content.clone(),
+        }
+    }
+
+    #[test]
+    fn resume_without_pending_tool_round_adds_context_and_continuation() {
+        let messages =
+            compile_resume_messages("resume-request", &request_context("pwsh"), &[], false)
+                .unwrap();
+        let ids = messages
+            .iter()
+            .map(|message| message.message_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [
+                "request-context:resume-request",
+                "resume-prompt:resume-request"
+            ]
+        );
+        let last = messages.last().unwrap();
+        assert_eq!(last.role, Role::User);
+        let text = message_text(last);
+        assert!(text.contains("<resume>"), "{text}");
+        assert!(text.contains("make concrete progress"), "{text}");
+    }
+
+    #[test]
+    fn resume_with_pending_tool_round_skips_the_continuation_prompt() {
+        let messages =
+            compile_resume_messages("resume-request", &request_context("bash"), &[], true).unwrap();
+        assert!(messages
+            .iter()
+            .all(|message| !message.message_id.starts_with("resume-prompt:")));
+        assert!(message_text(&messages[0]).contains("Shell: bash"));
+    }
+
+    #[test]
+    fn resume_context_is_skipped_when_it_matches_the_previous_one() {
+        let previous =
+            compile_resume_messages("previous-request", &request_context("pwsh"), &[], true)
+                .unwrap();
+        let messages =
+            compile_resume_messages("resume-request", &request_context("pwsh"), &previous, true)
+                .unwrap();
+        assert!(messages.is_empty());
+    }
 }
 
 pub async fn compile_background(

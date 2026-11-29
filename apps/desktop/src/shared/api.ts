@@ -11,6 +11,8 @@ export interface Model {
   sort_order: number;
   display_name: string;
   group_name: string | null;
+  /** 发布开关:关闭后模型仍保留配置,但不再出现在 Cursor 模型选择栏中。 */
+  enabled: boolean;
   type: ModelType;
   base_url: string;
   use_full_url: boolean;
@@ -571,6 +573,7 @@ export const api = {
   models: () => request<Model[]>("/models"),
   createModels: (models: ModelInput[]) => request<Model[]>("/models", { method: "POST", body: JSON.stringify({ models }) }),
   reorderModels: (modelHashes: string[]) => request<Model[]>("/models/order", { method: "PUT", body: JSON.stringify({ model_hashes: modelHashes }) }),
+  setModelsEnabled: (modelHashes: string[], enabled: boolean) => request<Model[]>("/models/enabled", { method: "PUT", body: JSON.stringify({ model_hashes: modelHashes, enabled }) }),
   discoverModels: (input: ModelDiscoveryInput) => request<{ models: string[] }>("/models/discover", { method: "POST", body: JSON.stringify(input) }),
   previewV0049Models: () => request<LegacyModelImportPreview>("/models/import-v0049"),
   importV0049Models: () => request<LegacyModelImportResult>("/models/import-v0049", { method: "POST" }),

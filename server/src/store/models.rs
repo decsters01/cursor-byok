@@ -11,7 +11,7 @@ use crate::{
 use super::{now_ms, Store};
 
 const MODEL_COLUMNS: &str = r#"
-    model_hash, source_id, supports_images, supports_tools, sort_order, display_name, group_name, model_type, base_url, use_full_url, api_key, tooltip_data,
+    model_hash, source_id, supports_images, supports_tools, sort_order, display_name, group_name, enabled, model_type, base_url, use_full_url, api_key, tooltip_data,
     model_id, reasoning_effort, openai_endpoint, openai_extra_params_enabled,
     openai_extra_params_json, custom_headers_enabled, custom_headers_json,
     anthropic_extra_params_enabled, anthropic_extra_params_json, context_window_tokens,
@@ -127,8 +127,12 @@ impl Store {
         let now = now_ms();
         let mut session = self.write_session().await?;
         let mut transaction = session.begin().await?;
-        super::aliases::ensure_model_name_available(transaction.as_mut(), &input.model_id, &next_hash)
-            .await?;
+        super::aliases::ensure_model_name_available(
+            transaction.as_mut(),
+            &input.model_id,
+            &next_hash,
+        )
+        .await?;
         if next_hash != current.model_hash {
             sqlx::query("UPDATE llm_calls SET model_hash = NULL WHERE model_hash = ?")
                 .bind(&current.model_hash)
@@ -241,6 +245,38 @@ impl Store {
         session.committed();
         self.models().await
     }
+
+    /// Toggles publication for the given models. `update_model` deliberately
+    /// omits `enabled`, so editing a model's configuration never resurrects a
+    /// model the user turned off.
+    pub async fn set_models_enabled(
+        &self,
+        model_hashes: &[String],
+        enabled: bool,
+    ) -> Result<Vec<ModelConfig>> {
+        if model_hashes.is_empty() {
+            return Err(Error::Config("at least one model is required".into()));
+        }
+        let now = now_ms();
+        let mut session = self.write_session().await?;
+        let mut transaction = session.begin().await?;
+        for hash in model_hashes {
+            let result = sqlx::query(
+                "UPDATE model_configs SET enabled = ?, updated_at_ms = ? WHERE model_hash = ?",
+            )
+            .bind(enabled)
+            .bind(now)
+            .bind(hash)
+            .execute(&mut *transaction)
+            .await?;
+            if result.rows_affected() != 1 {
+                return Err(Error::RunNotFound(format!("model {hash}")));
+            }
+        }
+        transaction.commit().await?;
+        session.committed();
+        self.models().await
+    }
 }
 
 async fn insert_model(
@@ -317,6 +353,7 @@ fn model_from_row(row: sqlx::sqlite::SqliteRow) -> Result<ModelConfig> {
         sort_order: row.try_get("sort_order")?,
         display_name: row.try_get("display_name")?,
         group_name: row.try_get("group_name")?,
+        enabled: row.try_get("enabled")?,
         model_type: ModelType::from_str(row.try_get("model_type")?)?,
         base_url: row.try_get("base_url")?,
         use_full_url: row.try_get("use_full_url")?,
@@ -425,5 +462,71 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.model_hash, created.model_hash);
         assert_eq!(cleared.group_name, None);
+    }
+
+    /// The publication switch must not change model identity, and editing a
+    /// model's configuration must not turn it back on.
+    #[tokio::test]
+    async fn set_models_enabled_toggles_publication_without_touching_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::connect(&format!(
+            "sqlite://{}",
+            directory.path().join("test.db").display()
+        ))
+        .await
+        .unwrap();
+
+        let created = store.create_model(&model_input(None)).await.unwrap();
+        assert!(created.enabled, "new models are published by default");
+
+        let disabled = store
+            .set_models_enabled(&[created.model_hash.clone()], false)
+            .await
+            .unwrap();
+        assert!(!disabled[0].enabled);
+        assert_eq!(disabled[0].model_hash, created.model_hash);
+        assert!(disabled[0].updated_at_ms >= created.updated_at_ms);
+
+        // A configuration edit keeps the switch off.
+        let edited = store
+            .update_model(&created.model_hash, &model_input(Some("Renamed")))
+            .await
+            .unwrap();
+        assert!(!edited.enabled);
+        assert_eq!(edited.group_name.as_deref(), Some("Renamed"));
+
+        let enabled = store
+            .set_models_enabled(&[created.model_hash.clone()], true)
+            .await
+            .unwrap();
+        assert!(enabled[0].enabled);
+        assert_eq!(enabled[0].model_hash, created.model_hash);
+    }
+
+    #[tokio::test]
+    async fn set_models_enabled_rejects_empty_and_unknown_hashes() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::connect(&format!(
+            "sqlite://{}",
+            directory.path().join("test.db").display()
+        ))
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            store.set_models_enabled(&[], false).await,
+            Err(Error::Config(_))
+        ));
+
+        let created = store.create_model(&model_input(None)).await.unwrap();
+        assert!(matches!(
+            store
+                .set_models_enabled(&[created.model_hash.clone(), "missing-hash".into()], false)
+                .await,
+            Err(Error::RunNotFound(_))
+        ));
+        // The rejected batch is rolled back atomically.
+        let models = store.models().await.unwrap();
+        assert!(models[0].enabled);
     }
 }

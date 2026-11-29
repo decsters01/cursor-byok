@@ -124,6 +124,13 @@ export function installDemoApi() {
     if (path === "/models" && method === "GET") return json(models);
     if (path === "/models" && method === "POST") return json(models);
     if (path === "/models/order") return json(models);
+    if (path === "/models/enabled") {
+      const payload = body as { model_hashes?: string[]; enabled?: boolean } | null;
+      const hashes = new Set(payload?.model_hashes ?? []);
+      const enabled = Boolean(payload?.enabled);
+      for (const model of models) if (hashes.has(model.model_hash)) model.enabled = enabled;
+      return json(models);
+    }
     if (path === "/models/discover") return json({ models: models.map((model) => model.model_id) });
     if (path === "/models/import-v0049" && method === "GET") {
       return json({ source: "demo", total: 0, new_models: 0, existing_models: 0, models: [] });
@@ -218,6 +225,7 @@ function createModel({ hash, order, name, type, url, modelId, endpoint = "/v1/re
     sort_order: order,
     display_name: name,
     group_name: null,
+    enabled: true,
     type,
     base_url: url,
     use_full_url: false,

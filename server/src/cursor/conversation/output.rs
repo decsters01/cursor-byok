@@ -589,7 +589,17 @@ impl ConversationOutput {
                             {
                                 Ok(checkpoint) => {
                                     context_tokens = checkpoint_context_tokens(&checkpoint);
-                                    compaction_checkpoint = Some(checkpoint);
+                                    if self.context.compacting {
+                                        // A standalone compaction run publishes
+                                        // the state as its final result.
+                                        compaction_checkpoint = Some(checkpoint);
+                                    } else {
+                                        // Auto-compaction inside a normal run is
+                                        // durable immediately: if the process dies
+                                        // before the turn ends, the recovered
+                                        // checkpoint must already be compacted.
+                                        self.checkpoint.publish(&self.handle, &checkpoint).await?;
+                                    }
                                     state.barrier.complete(Ok(()));
                                 }
                                 Err(error) => {
@@ -1002,13 +1012,7 @@ fn cursor_error(failure: RunFailure) -> Error {
     match failure {
         RunFailure::Protocol(message) => Error::Protocol(message),
         RunFailure::Provider(message) => Error::Provider(message),
-        RunFailure::Resource {
-            message,
-            retryable,
-        } => Error::Resource {
-            message,
-            retryable,
-        },
+        RunFailure::Resource { message, retryable } => Error::Resource { message, retryable },
         RunFailure::Store(message) => Error::Store(message),
         RunFailure::Client(message) => Error::Protocol(message),
     }
@@ -1054,10 +1058,7 @@ pub(crate) fn finish_failed(handle: &TransportHandle, error: &Error) -> Result<(
         details: Vec::new(),
     };
     let stream_error = match error {
-        Error::Resource {
-            message,
-            retryable,
-        } => {
+        Error::Resource { message, retryable } => {
             let detail = ai::ErrorDetails {
                 error: ai::error_details::Error::ProviderError as i32,
                 details: Some(ai::CustomErrorDetails {

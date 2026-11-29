@@ -8,6 +8,8 @@ use crate::{Error, Result};
 
 const DATA_DIR_NAME: &str = ".cursor-byok-v3";
 const DATABASE_FILE_NAME: &str = "cursor-byok.db";
+const RULES_DIR_NAME: &str = "rules";
+const GLOBAL_RULES_DIR_NAME: &str = "global";
 const V0049_DATA_DIR_NAME: &str = ".cursor-local-assistant-v2";
 const V0049_CONFIG_FILE_NAME: &str = "config.yaml";
 const DEFAULT_PROVIDER_REQUEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -29,6 +31,15 @@ pub fn v0049_config_path() -> Result<PathBuf> {
     Ok(home_dir
         .join(V0049_DATA_DIR_NAME)
         .join(V0049_CONFIG_FILE_NAME))
+}
+
+/// Directory holding the rules shared across every conversation. It sits next
+/// to the per-project rule store, so the project store never picks these up
+/// (`RuleStore::list` reads a single directory, not a tree).
+pub fn global_rules_dir() -> Result<PathBuf> {
+    Ok(managed_data_dir()?
+        .join(RULES_DIR_NAME)
+        .join(GLOBAL_RULES_DIR_NAME))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
