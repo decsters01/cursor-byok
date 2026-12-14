@@ -1,23 +1,12 @@
-## 👋Is Cursor getting too heavy?  ✨ **New from the same author** → [BaoCode](https://github.com/baocode-dev/baocode) — an awesome desktop GUI for Claude Code: polished, ultra-small, ultra-light.
-
-<div align="center">
-
 # cursor-byok
-cursor-byok is a local implementation of Cursor's backend.
-<br>
-<br>
-<a href="https://trendshift.io/repositories/39260?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-39260" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/39260" alt="leookun/cursor-byok | Trendshift" width="250" height="55" /></a>
 
-[User Guide](https://docs.leokun.cn) · [Download](https://github.com/leookun/cursor-byok/releases/latest) · [Report an Issue](https://github.com/leookun/cursor-byok/issues) · [中文版本说明](./README-CN.md)
+A local implementation of Cursor's backend.
 
-[![Release](https://img.shields.io/github/v/release/leookun/cursor-byok?style=flat-square)](https://github.com/leookun/cursor-byok/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/leookun/cursor-byok/total?style=flat-square)](https://github.com/leookun/cursor-byok/releases)
-[![License](https://img.shields.io/github/license/leookun/cursor-byok?style=flat-square)](./LICENSE)
-[![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square)](https://github.com/leookun/cursor-byok/releases/latest)
+[![Release](https://img.shields.io/github/v/release/decsters01/cursor-byok?style=flat-square)](https://github.com/decsters01/cursor-byok/releases)
+[![License](https://img.shields.io/github/license/decsters01/cursor-byok?style=flat-square)](./LICENSE)
+[![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square)](https://github.com/decsters01/cursor-byok/releases)
 
-
-
-</div>
+[Download](https://github.com/decsters01/cursor-byok/releases) · [Report an Issue](https://github.com/decsters01/cursor-byok/issues)
 
 ![Connect cursor-byok to a wide range of model APIs](./images/en-brand-1.png)
 
@@ -32,6 +21,8 @@ You can connect OpenAI- and Anthropic-compatible services, customize endpoints, 
 > [!IMPORTANT]
 > cursor-byok is free and open source, but the model APIs you connect may charge for usage. This is an independent project and is not affiliated with or endorsed by Cursor or its developers.
 
+This repository is a fork of [cursor-byok](https://github.com/leookun/cursor-byok) by leookun, maintained by [decsters01](https://github.com/decsters01).
+
 ## Features
 
 - **Bring your own model channels:** Configure your own API endpoint, credentials, and model IDs.
@@ -44,17 +35,15 @@ You can connect OpenAI- and Anthropic-compatible services, customize endpoints, 
 
 ## Quick Start
 
-1. Download the latest build for your platform from [GitHub Releases](https://github.com/leookun/cursor-byok/releases/latest).
+1. Download the latest build for your platform from [GitHub Releases](https://github.com/decsters01/cursor-byok/releases), or build from source (see [Development](#development)).
 2. Launch cursor-byok, open **Model Settings**, and enter the endpoint, API key, and model ID.
 3. Test the model configuration. Once it passes, return to the dashboard and start the service.
-4. Test the model configuration. Once it passes, return to the dashboard and start the service.
-5. After upgrading Cursor or configuring a model for the first time, quit Cursor completely and restart it, then start a new conversation and select the configured model.
-
-For complete installation steps, system configuration, and Frequently Asked Questions, see the [User Guide](https://docs.leokun.cn).
+4. After upgrading Cursor or configuring a model for the first time, quit Cursor completely and restart it.
+5. Start a new conversation and select the configured model.
 
 ## Remote SSH
 
-Use **Cursor 3.21.16 or newer**. Keep cursor-byok running on your local machine, with local CA (certificate authority), proxy integration, and model configuration completed. Open **Cursor → Remote SSH guide** in cursor-byok for the same instructions and a copyable setting.
+Use **Cursor 3.21.16 or newer**. Keep cursor-byok running on your local machine, with local CA (certificate authority), proxy integration, and model configuration completed.
 
 1. Connect to your SSH host in Cursor.
 2. In Cursor Settings, select **Remote [SSH: host]** and open that host's remote settings JSON. Set this once per SSH host, not only in local User or workspace settings. Merge this property without replacing your other settings:
@@ -112,34 +101,32 @@ Many Agent products bundle their tool capabilities with a fixed set of models, s
 
 cursor-byok is built to return model choice to the user. Developers can make full use of the APIs and credits they already have, choose the models and providers that fit their needs, and self-host related services when required.
 
-## Roadmap
+## Development
 
-The project will continue to improve model compatibility, Agent tooling, local runtime stability, and the self-hosting experience while exploring support for more IDE, chat, and Agent workflows.
+Prerequisites: Rust (with Cargo), Node.js, and npm.
 
-See the [release roadmap](https://github.com/leookun/cursor-byok/discussions/32) for plans and progress.
+| Command | What it does |
+| --- | --- |
+| `make dev-desktop` | Run the Tauri desktop app in development |
+| `make dev-web` | Run the web frontend only |
+| `make dev-server` | Run the local server |
+| `make build-desktop` | Build the desktop installer |
+| `make build-server` | Build the server binary |
+| `make build-web` | Build the frontend |
+| `make check` | Format, lint, and test everything |
+| `make build-docker` | Build the Docker image |
 
-## Community and Support
+Project layout:
 
-- [User Guide](https://docs.leokun.cn)
-- [GitHub Issues](https://github.com/leookun/cursor-byok/issues)
-- [Telegram community](https://t.me/cursor_byok)
-- QQ groups: `1095916242`, `1094411438`, `1095918002`, `1094419321`
-
-
-
-## Development and Contributing
-
-Issues and pull requests are welcome. See the [Contributing Guide](./CONTRIBUTING_EN.md) for prerequisites, build commands, project structure, and contribution guidelines.
-
-## Contributors
-
-<a href="https://github.com/leookun/cursor-byok/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=leookun/cursor-byok" />
-</a>
-
+```text
+apps/desktop   Tauri desktop app (React frontend + Rust shell)
+server         Local gateway server
+crates         Shared Rust crates
+protocols      Protocol definitions
+docs           Documentation
+scripts        Helper scripts
+```
 
 ## License
 
-This project is open source under the [MIT License](./LICENSE).
-
-
+This project is open source under the [MIT License](./LICENSE). Original work © 2026 leookun.
